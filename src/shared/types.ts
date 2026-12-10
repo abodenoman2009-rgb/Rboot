@@ -13,7 +13,9 @@ export type AnimationState =
   | 'sleeping'
   | 'happy'
   | 'sad'
-  | 'surprised';
+  | 'surprised'
+  | 'searching'
+  | 'error';
 
 export type EmotionState =
   | 'neutral'
@@ -24,7 +26,9 @@ export type EmotionState =
   | 'talking'
   | 'sleeping'
   | 'sad'
-  | 'surprised';
+  | 'surprised'
+  | 'searching'
+  | 'error';
 
 export type VoiceId =
   | 'child_boy'
@@ -65,7 +69,13 @@ export type LanguageId =
 
 export type OutfitId = 'classic' | 'explorer' | 'astronaut' | 'hoodie' | 'royal';
 
-export type RobotStateMode = 'idle' | 'listening' | 'thinking' | 'talking' | 'searching';
+export type RobotStateMode =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'talking'
+  | 'searching'
+  | 'error';
 
 export interface RobotAppearance {
   outfit: OutfitId;
@@ -99,6 +109,7 @@ export interface ChatMessage {
   sources: SearchSource[];
   timestamp: number;
   usedSearch?: boolean;
+  imagePreviewUrl?: string;
 }
 
 export interface ConversationSummary {

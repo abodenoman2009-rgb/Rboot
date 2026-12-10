@@ -10,7 +10,7 @@ import type {
   RobotStateMode,
 } from '../shared/types';
 import { computeAudioEnergy, computeCadenceLipSync, dampValue } from '../shared/lipSync';
-import { createBabyRobotRig, exportRobotGLB, type RobotRig } from './robotRig';
+import { createAnimeBoyRig, exportRobotGLB, type RobotRig } from './robotRig';
 import { createRobotAnimationClips } from './robotAnimations';
 
 interface RobotStageProps {
@@ -51,9 +51,9 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
   const grad = ctx.createRadialGradient(128, 128, 10, 128, 128, 124);
-  grad.addColorStop(0, 'rgba(3, 8, 18, 0.72)');
-  grad.addColorStop(0.5, 'rgba(3, 8, 18, 0.35)');
-  grad.addColorStop(1, 'rgba(3, 8, 18, 0)');
+  grad.addColorStop(0, 'rgba(20, 17, 13, 0.62)');
+  grad.addColorStop(0.55, 'rgba(20, 17, 13, 0.28)');
+  grad.addColorStop(1, 'rgba(20, 17, 13, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 256);
   const tex = new THREE.CanvasTexture(canvas);
@@ -61,17 +61,27 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createStageGridTexture(): THREE.CanvasTexture {
+function createAirfieldTarmacTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#091121';
+  ctx.fillStyle = '#7e7b72';
   ctx.fillRect(0, 0, 512, 512);
 
-  ctx.strokeStyle = 'rgba(34, 211, 238, 0.14)';
+  // Subtle concrete gravel & weathered dust grain
+  for (let i = 0; i < 1600; i++) {
+    const x = (i * 197) % 512;
+    const y = (i * 313) % 512;
+    const shade = 112 + ((i * 29) % 28);
+    ctx.fillStyle = `rgba(${shade}, ${shade - 4}, ${shade - 10}, 0.28)`;
+    ctx.fillRect(x, y, 2 + (i % 3), 2 + (i % 2));
+  }
+
+  // Concrete apron expansion joints
+  ctx.strokeStyle = 'rgba(46, 44, 38, 0.34)';
   ctx.lineWidth = 2;
-  const step = 32;
+  const step = 128;
   for (let i = 0; i <= 512; i += step) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
@@ -82,11 +92,56 @@ function createStageGridTexture(): THREE.CanvasTexture {
     ctx.lineTo(512, i);
     ctx.stroke();
   }
+
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(8, 8);
+  tex.repeat.set(9, 9);
+  return tex;
+}
+
+function createGoldenSkyTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0.0, '#5a7896');
+  grad.addColorStop(0.28, '#7f98ae');
+  grad.addColorStop(0.45, '#c7bfb0');
+  grad.addColorStop(0.51, '#e6d3b1');
+  grad.addColorStop(1.0, '#9e9788');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Warm golden-hour sun glow near right horizon
+  const sunGrad = ctx.createRadialGradient(375, 224, 14, 375, 224, 175);
+  sunGrad.addColorStop(0, 'rgba(255, 244, 214, 0.8)');
+  sunGrad.addColorStop(0.45, 'rgba(245, 219, 172, 0.32)');
+  sunGrad.addColorStop(1, 'rgba(245, 219, 172, 0)');
+  ctx.fillStyle = sunGrad;
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Soft sunlit clouds across the blue-slate sky
+  ctx.fillStyle = 'rgba(255, 248, 234, 0.42)';
+  const clouds = [
+    [95, 165, 92, 24],
+    [155, 152, 68, 20],
+    [295, 176, 108, 26],
+    [360, 162, 76, 20],
+    [445, 188, 84, 18],
+    [60, 204, 72, 16],
+  ];
+  for (const [cx, cy, rx, ry] of clouds) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -219,40 +274,48 @@ export const RobotStage: React.FC<RobotStageProps> = ({
     renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#070b14');
-    scene.fog = new THREE.FogExp2('#070b14', 0.065);
+    scene.background = new THREE.Color('#c7beab');
+    scene.fog = new THREE.Fog('#c7beab', 18, 46);
+
+    const envDisposables: { dispose: () => void }[] = [];
+    const trackEnv = <T extends { dispose: () => void }>(item: T): T => {
+      envDisposables.push(item);
+      return item;
+    };
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTexture;
     pmremGenerator.dispose();
 
-    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 60);
-    camera.position.set(0, 1.46, 4.45);
+    const aspect = width / height;
+    const isPortrait = aspect < 0.85;
+    const camera = new THREE.PerspectiveCamera(35, aspect, 0.1, 80);
+    camera.position.set(0, isPortrait ? 1.08 : 1.14, isPortrait ? 3.72 : 3.28);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 0.96, 0);
+    controls.target.set(0, isPortrait ? 0.80 : 0.86, 0);
     controls.enablePan = false;
-    controls.minDistance = 2.2;
-    controls.maxDistance = 6.5;
-    controls.minPolarAngle = 0.35;
-    controls.maxPolarAngle = Math.PI / 2 - 0.06;
+    controls.minDistance = 1.9;
+    controls.maxDistance = 5.6;
+    controls.minPolarAngle = 0.4;
+    controls.maxPolarAngle = Math.PI / 2 - 0.05;
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.07;
     controls.update();
 
-    // 3-Point Warm/Cool Studio Lighting Rig
-    const hemiLight = new THREE.HemisphereLight('#93c5fd', '#0f172a', 0.85);
+    // Warm Golden-Hour Outdoor Lighting Rig
+    const hemiLight = new THREE.HemisphereLight('#dce7f2', '#706856', 1.25);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight('#fff7ed', 2.2);
-    keyLight.position.set(3.2, 5.5, 3.8);
+    const keyLight = new THREE.DirectionalLight('#ffedd0', 2.3);
+    keyLight.position.set(4.5, 5.8, 3.8);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
       keyLight.shadow.mapSize.set(1024, 1024);
       keyLight.shadow.camera.near = 0.5;
-      keyLight.shadow.camera.far = 16;
-      const d = 3.2;
+      keyLight.shadow.camera.far = 22;
+      const d = 4.6;
       keyLight.shadow.camera.left = -d;
       keyLight.shadow.camera.right = d;
       keyLight.shadow.camera.top = d;
@@ -262,109 +325,264 @@ export const RobotStage: React.FC<RobotStageProps> = ({
     }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#38bdf8', 1.35);
-    rimLight.position.set(-3.5, 3.2, -3.5);
+    const rimLight = new THREE.DirectionalLight('#bfd6ed', 0.9);
+    rimLight.position.set(-3.8, 3.2, -2.5);
     scene.add(rimLight);
+
+    const groundBounceLight = new THREE.DirectionalLight('#c4b496', 0.52);
+    groundBounceLight.position.set(0, -1.5, 3.0);
+    scene.add(groundBounceLight);
 
     let studioSoftbox: THREE.RectAreaLight | null = null;
     if (!isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      studioSoftbox = new THREE.RectAreaLight('#e0f2fe', 3.2, 3.2, 2.0);
-      studioSoftbox.position.set(-2.4, 2.5, 2.8);
-      studioSoftbox.lookAt(0, 0.9, 0);
+      studioSoftbox = new THREE.RectAreaLight('#fff3df', 1.6, 3.2, 2.2);
+      studioSoftbox.position.set(-2.2, 2.3, 2.8);
+      studioSoftbox.lookAt(0, 1.15, 0);
       scene.add(studioSoftbox);
     }
 
-    // Studio Floor + Holographic Pedestal Rings (Y offset >= 0.02, zero Z-fighting)
-    const floorTex = createStageGridTexture();
+    // Golden-Hour Sky Dome
+    const skyTex = trackEnv(createGoldenSkyTexture());
+    const skyGeo = trackEnv(new THREE.SphereGeometry(42, 32, 20));
+    const skyMat = trackEnv(
+      new THREE.MeshBasicMaterial({
+        map: skyTex,
+        side: THREE.BackSide,
+        fog: false,
+      })
+    );
+    const skyDome = new THREE.Mesh(skyGeo, skyMat);
+    scene.add(skyDome);
+
+    // Concrete Airfield Tarmac Ground
+    const floorTex = trackEnv(createAirfieldTarmacTexture());
     floorTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    const floorGeo = new THREE.CircleGeometry(14, 64);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      map: floorTex,
-      roughness: 0.72,
-      metalness: 0.15,
-    });
+    const floorGeo = trackEnv(new THREE.CircleGeometry(32, 64));
+    const floorMat = trackEnv(
+      new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        map: floorTex,
+        roughness: 0.9,
+        metalness: 0.04,
+      })
+    );
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.rotation.x = -Math.PI / 2;
-    floorMesh.position.y = -0.04;
+    floorMesh.position.y = 0;
     floorMesh.receiveShadow = !isSoftwareGl;
     scene.add(floorMesh);
 
-    const stageBaseGeo = new THREE.CylinderGeometry(1.55, 1.72, 0.04, 48);
-    const stageBaseMat = new THREE.MeshStandardMaterial({
-      color: '#0f172a',
-      roughness: 0.35,
-      metalness: 0.78,
-    });
-    const stageBase = new THREE.Mesh(stageBaseGeo, stageBaseMat);
-    stageBase.position.y = -0.02;
-    stageBase.receiveShadow = !isSoftwareGl;
-    scene.add(stageBase);
+    // Shared Environment Materials
+    const mountainMat = trackEnv(
+      new THREE.MeshStandardMaterial({
+        color: '#7a838a',
+        roughness: 0.95,
+        metalness: 0.0,
+      })
+    );
+    const crateMat = trackEnv(
+      new THREE.MeshStandardMaterial({
+        color: '#484d38',
+        roughness: 0.85,
+        metalness: 0.08,
+      })
+    );
+    const crateTrimMat = trackEnv(
+      new THREE.MeshStandardMaterial({
+        color: '#343828',
+        roughness: 0.72,
+        metalness: 0.2,
+      })
+    );
+    const sandbagMat = trackEnv(
+      new THREE.MeshStandardMaterial({
+        color: '#8f8266',
+        roughness: 0.94,
+        metalness: 0.0,
+      })
+    );
+    const hangarMat = trackEnv(
+      new THREE.MeshStandardMaterial({
+        color: '#8e8a7f',
+        roughness: 0.72,
+        metalness: 0.28,
+      })
+    );
+    const hangarInteriorMat = trackEnv(
+      new THREE.MeshStandardMaterial({
+        color: '#2b2c29',
+        roughness: 0.9,
+        metalness: 0.05,
+      })
+    );
+    const tireMat = trackEnv(
+      new THREE.MeshStandardMaterial({
+        color: '#1e201d',
+        roughness: 0.88,
+        metalness: 0.05,
+      })
+    );
 
-    const ringGeo = new THREE.RingGeometry(1.42, 1.48, 64);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: '#22d3ee',
-      transparent: true,
-      opacity: 0.72,
-      side: THREE.DoubleSide,
-    });
+    const addEnvMesh = (
+      parent: THREE.Object3D,
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      pos: [number, number, number],
+      rot: [number, number, number] = [0, 0, 0]
+    ) => {
+      trackEnv(geo);
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(...pos);
+      m.rotation.set(...rot);
+      m.castShadow = !isSoftwareGl;
+      m.receiveShadow = !isSoftwareGl;
+      parent.add(m);
+      return m;
+    };
+
+    // Distant Misty Mountain Ridges (z = -18 .. -21)
+    const mountainsGroup = new THREE.Group();
+    const mountainSpecs: Array<[number, number, number, number]> = [
+      [-12, -19.5, 6.5, 4.4],
+      [-6.5, -18.5, 5.2, 3.6],
+      [-1.2, -20.5, 7.0, 4.1],
+      [4.5, -19.2, 5.8, 3.4],
+      [10.8, -18.8, 6.8, 4.2],
+    ];
+    for (const [mx, mz, mr, mh] of mountainSpecs) {
+      addEnvMesh(
+        mountainsGroup,
+        new THREE.ConeGeometry(mr, mh, 6),
+        mountainMat,
+        [mx, mh / 2 - 0.15, mz],
+        [0, mx * 0.2, 0]
+      );
+    }
+    scene.add(mountainsGroup);
+
+    // Curved Corrugated Quonset Hangar (Right Background)
+    const hangarGroup = new THREE.Group();
+    hangarGroup.position.set(4.8, 0, -12.0);
+    hangarGroup.rotation.y = -0.26;
+    addEnvMesh(
+      hangarGroup,
+      new THREE.CylinderGeometry(2.35, 2.35, 4.4, 20, 1, false, 0, Math.PI),
+      hangarMat,
+      [0, 0, 0],
+      [-Math.PI / 2, 0, 0]
+    );
+    addEnvMesh(
+      hangarGroup,
+      new THREE.CylinderGeometry(1.98, 1.98, 0.25, 18, 1, false, 0, Math.PI),
+      hangarInteriorMat,
+      [0, 0, 2.12],
+      [-Math.PI / 2, 0, 0]
+    );
+    scene.add(hangarGroup);
+
+    // Tactical Off-Road Military Jeep (Left Midground)
+    const jeepGroup = new THREE.Group();
+    jeepGroup.position.set(-3.1, 0, -6.2);
+    jeepGroup.rotation.y = 0.58;
+    addEnvMesh(jeepGroup, new THREE.BoxGeometry(1.45, 0.55, 2.65), crateMat, [0, 0.62, 0]);
+    addEnvMesh(jeepGroup, new THREE.BoxGeometry(1.38, 0.58, 1.25), crateMat, [0, 1.18, -0.2]);
+    addEnvMesh(jeepGroup, new THREE.BoxGeometry(1.26, 0.42, 0.08), hangarInteriorMat, [0, 1.18, 0.44]);
+    addEnvMesh(jeepGroup, new THREE.BoxGeometry(1.36, 0.14, 0.22), crateTrimMat, [0, 0.38, 1.38]);
+    for (const wx of [-0.74, 0.74]) {
+      for (const wz of [-0.88, 0.88]) {
+        addEnvMesh(
+          jeepGroup,
+          new THREE.CylinderGeometry(0.35, 0.35, 0.22, 14),
+          tireMat,
+          [wx, 0.35, wz],
+          [0, 0, Math.PI / 2]
+        );
+      }
+    }
+    scene.add(jeepGroup);
+
+    // Military Crates & Sandbag Stacks (Flanking Left & Right)
+    const buildCrateStack = (x: number, z: number, rotY: number) => {
+      const grp = new THREE.Group();
+      grp.position.set(x, 0, z);
+      grp.rotation.y = rotY;
+      addEnvMesh(grp, new THREE.BoxGeometry(0.95, 0.48, 0.56), crateMat, [0, 0.24, 0]);
+      addEnvMesh(grp, new THREE.BoxGeometry(0.98, 0.06, 0.59), crateTrimMat, [0, 0.46, 0]);
+      addEnvMesh(grp, new THREE.BoxGeometry(0.86, 0.42, 0.5), crateMat, [0.05, 0.69, -0.02]);
+      // Sandbags beside crate
+      for (let i = 0; i < 3; i++) {
+        addEnvMesh(
+          grp,
+          new THREE.CapsuleGeometry(0.11, 0.36, 6, 8),
+          sandbagMat,
+          [0.72, 0.11 + i * 0.18, 0.05],
+          [0, 0.2 * i, Math.PI / 2]
+        );
+      }
+      scene.add(grp);
+    };
+    buildCrateStack(-2.45, -3.5, 0.22);
+    buildCrateStack(2.65, -3.3, -0.28);
+
+    // Subtle Status Ring (Only visible during active voice/thinking/search/error modes)
+    const ringGeo = trackEnv(new THREE.RingGeometry(0.56, 0.61, 48));
+    const ringMat = trackEnv(
+      new THREE.MeshBasicMaterial({
+        color: '#1688f7',
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+      })
+    );
     const stageRing = new THREE.Mesh(ringGeo, ringMat);
     stageRing.rotation.x = -Math.PI / 2;
-    stageRing.position.y = 0.005;
+    stageRing.position.y = 0.014;
     scene.add(stageRing);
 
-    const innerRingGeo = new THREE.RingGeometry(0.95, 0.985, 64);
-    const innerRingMat = new THREE.MeshBasicMaterial({
-      color: '#38bdf8',
-      transparent: true,
-      opacity: 0.35,
-      side: THREE.DoubleSide,
-    });
-    const innerRing = new THREE.Mesh(innerRingGeo, innerRingMat);
-    innerRing.rotation.x = -Math.PI / 2;
-    innerRing.position.y = 0.008;
-    scene.add(innerRing);
-
-    // Floating holographic ambient light motes (InstancedMesh)
-    const particleCount = 36;
-    const moteGeo = new THREE.OctahedronGeometry(0.022, 0);
-    const moteMat = new THREE.MeshBasicMaterial({
-      color: '#38bdf8',
-      transparent: true,
-      opacity: 0.55,
-    });
+    // Warm sunlit airborne dust motes (InstancedMesh, hidden in Eco Mode)
+    const particleCount = 24;
+    const moteGeo = trackEnv(new THREE.OctahedronGeometry(0.014, 0));
+    const moteMat = trackEnv(
+      new THREE.MeshBasicMaterial({
+        color: '#fff1d0',
+        transparent: true,
+        opacity: 0.35,
+      })
+    );
     const motes = new THREE.InstancedMesh(moteGeo, moteMat, particleCount);
     motes.frustumCulled = false;
     motes.visible = !propsRef.current.ecoMode;
     const moteSeeds = Array.from({ length: particleCount }, (_, i) => ({
       angle: (i / particleCount) * Math.PI * 2,
-      radius: 1.4 + (i % 5) * 0.42,
-      baseY: 0.3 + (i % 7) * 0.32,
-      speed: 0.25 + (i % 4) * 0.12,
+      radius: 1.3 + (i % 5) * 0.45,
+      baseY: 0.45 + (i % 7) * 0.3,
+      speed: 0.2 + (i % 4) * 0.08,
     }));
     scene.add(motes);
     particlesRef.current = motes;
 
-    // Build Articulated Baby Robot Rig & Contact Shadow
-    const rig = createBabyRobotRig(propsRef.current.appearance);
+    // Build Articulated 3D Boy Rig & Soft Contact Shadow
+    const rig = createAnimeBoyRig(propsRef.current.appearance);
     rigRef.current = rig;
     scene.add(rig.root);
 
-    const shadowTex = createContactShadowTexture();
-    const contactShadowGeo = new THREE.CircleGeometry(0.55, 32);
-    const contactShadowMat = new THREE.MeshBasicMaterial({
-      map: shadowTex,
-      transparent: true,
-      opacity: 0.52,
-      depthWrite: false,
-    });
+    const shadowTex = trackEnv(createContactShadowTexture());
+    const contactShadowGeo = trackEnv(new THREE.CircleGeometry(0.42, 32));
+    const contactShadowMat = trackEnv(
+      new THREE.MeshBasicMaterial({
+        map: shadowTex,
+        transparent: true,
+        opacity: 0.56,
+        depthWrite: false,
+      })
+    );
     const contactShadow = new THREE.Mesh(contactShadowGeo, contactShadowMat);
     contactShadow.rotation.x = -Math.PI / 2;
-    contactShadow.position.y = 0.012;
+    contactShadow.position.y = 0.01;
     scene.add(contactShadow);
 
-    // Animation Mixer & 15 Skeletal Clips
+    // Animation Mixer & 17 Skeletal Clips
     const clips = createRobotAnimationClips();
     const mixer = new THREE.AnimationMixer(rig.root);
     mixerRef.current = mixer;
@@ -385,7 +603,7 @@ export const RobotStage: React.FC<RobotStageProps> = ({
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'robo-baby-ai.glb';
+        a.download = 'ai-anime-companion.glb';
         a.click();
         URL.revokeObjectURL(url);
       });
@@ -523,19 +741,27 @@ export const RobotStage: React.FC<RobotStageProps> = ({
         dt
       );
 
-      // Stage ring color reflects robot state mode (listening, thinking, talking, searching, idle)
+      stageRing.position.x = rig.root.position.x;
+      stageRing.position.z = rig.root.position.z;
+
+      // Subtle ground ring feedback only during active states (hidden when idle so scene matches outdoor photo)
       if (currMode === 'listening') {
         ringMat.color.set('#10b981');
-        ringMat.opacity = 0.65 + Math.sin(elapsedTotal * 5) * 0.2;
-      } else if (currMode === 'thinking' || currMode === 'searching') {
+        ringMat.opacity = 0.5 + Math.sin(elapsedTotal * 5) * 0.16;
+      } else if (currMode === 'thinking') {
+        ringMat.color.set('#1688f7');
+        ringMat.opacity = 0.45 + Math.sin(elapsedTotal * 6) * 0.16;
+      } else if (currMode === 'searching') {
         ringMat.color.set('#f59e0b');
-        ringMat.opacity = 0.65 + Math.sin(elapsedTotal * 7) * 0.2;
+        ringMat.opacity = 0.55 + Math.sin(elapsedTotal * 8) * 0.18;
+      } else if (currMode === 'error') {
+        ringMat.color.set('#f43f5e');
+        ringMat.opacity = 0.58 + Math.sin(elapsedTotal * 6) * 0.14;
       } else if (currMode === 'talking') {
-        ringMat.color.set('#38bdf8');
-        ringMat.opacity = 0.6 + lipOpen * 0.35;
+        ringMat.color.set('#1688f7');
+        ringMat.opacity = 0.38 + lipOpen * 0.3;
       } else {
-        ringMat.color.set(propsRef.current.appearance.eyeColor);
-        ringMat.opacity = 0.52;
+        ringMat.opacity = 0.0;
       }
 
       // Animate floating ambient motes when not in Eco Mode
@@ -582,20 +808,9 @@ export const RobotStage: React.FC<RobotStageProps> = ({
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
 
       rig.dispose();
-      floorGeo.dispose();
-      floorMat.dispose();
-      floorTex.dispose();
-      stageBaseGeo.dispose();
-      stageBaseMat.dispose();
-      ringGeo.dispose();
-      ringMat.dispose();
-      innerRingGeo.dispose();
-      innerRingMat.dispose();
-      moteGeo.dispose();
-      moteMat.dispose();
-      contactShadowGeo.dispose();
-      contactShadowMat.dispose();
-      shadowTex.dispose();
+      for (const item of envDisposables) {
+        item.dispose();
+      }
       envTexture.dispose();
 
       renderer.dispose();

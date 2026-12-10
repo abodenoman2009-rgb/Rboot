@@ -13,6 +13,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   ANIMATION_CATALOG,
   ARABIC_DIALECTS,
@@ -56,9 +57,9 @@ interface ControlDrawerProps {
   messages: ChatMessage[];
 }
 
-const PRIMARY_SWATCHES = ['#eef4ff', '#dbeafe', '#fce7f3', '#fef3c7', '#1e293b'];
-const ACCENT_SWATCHES = ['#06b6d4', '#3b82f6', '#ec4899', '#10b981', '#f59e0b'];
-const EYE_SWATCHES = ['#22d3ee', '#34d399', '#f472b6', '#fbbf24', '#a78bfa'];
+const PRIMARY_SWATCHES = ['#565d3f', '#1e293b', '#0f172a', '#eef4ff', '#312e81'];
+const ACCENT_SWATCHES = ['#8d835e', '#1688f7', '#22d3ee', '#10b981', '#f43f5e'];
+const EYE_SWATCHES = ['#5b7c87', '#38bdf8', '#a78bfa', '#34d399', '#fbbf24'];
 
 export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   activeTab,
@@ -90,17 +91,17 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="لوحة التحكم والإعدادات"
-      className="fixed inset-0 z-40 flex items-center justify-center sm:justify-end bg-black/55 p-3 sm:p-5"
+      className="fixed inset-0 z-40 flex items-center justify-center sm:justify-end bg-black/60 p-3 sm:p-5"
     >
-      <div className="w-full max-w-md max-h-[88vh] flex flex-col rounded-2xl border border-slate-700/80 bg-[#0b1324] text-slate-100 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-md max-h-[88vh] flex flex-col rounded-3xl border border-white/10 bg-[#141820] text-slate-100 shadow-2xl overflow-hidden">
         {/* Drawer Header */}
-        <div className="flex items-start justify-between gap-2 px-3.5 py-3 border-b border-slate-800">
+        <div className="flex items-start justify-between gap-2 px-3.5 py-3 border-b border-white/10">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 flex-1">
             {(
               [
+                { id: 'appearance', label: 'المظهر والأداء', icon: Palette },
                 { id: 'voices', label: 'الأصوات واللغات', icon: Volume2 },
                 { id: 'animations', label: 'الحركات', icon: Activity },
-                { id: 'appearance', label: 'المظهر والأداء', icon: Palette },
                 { id: 'history', label: 'الذاكرة والسجل', icon: History },
               ] as const
             ).map((tab) => {
@@ -111,10 +112,10 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => onTabChange(tab.id)}
-                  className={`flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  className={`flex items-center justify-center gap-1 px-2 py-2 rounded-xl text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-cyan-500 text-slate-950'
-                      : 'text-slate-300 hover:bg-slate-800'
+                      ? 'bg-[#1688f7] text-white'
+                      : 'text-slate-300 hover:bg-white/10'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -127,7 +128,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             type="button"
             aria-label="إغلاق اللوحة"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+            className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -234,7 +235,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                       وضع المحادثة المستمرة
                     </div>
                     <div className="text-xs text-slate-400">
-                      يستمع تلقائياً بعد انتهاء الروبوت من الكلام
+                      يستمع تلقائياً بعد انتهاء الرفيق الذكي من الكلام
                     </div>
                   </div>
                   <input
@@ -315,7 +316,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-cyan-300">
-                  محرك التحريك ثلاثي الأبعاد (15 حركة)
+                  محرك التحريك ثلاثي الأبعاد ({ANIMATION_CATALOG.length} حركة)
                 </h3>
                 <span className="text-xs text-slate-400">انتقال سلس</span>
               </div>
@@ -351,7 +352,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
               <section className="space-y-2.5">
                 <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
                   <Sparkles className="w-4 h-4" />
-                  <h3>ملابس وإكسسوارات الروبوت</h3>
+                  <h3>أزياء الشخصية المستقبلية</h3>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {OUTFIT_CATALOG.map((outfit) => {
@@ -378,16 +379,16 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
               </section>
 
               <section className="space-y-3 pt-3 border-t border-slate-800">
-                <h3 className="text-sm font-bold text-cyan-300">الألوان</h3>
+                <h3 className="text-sm font-bold text-cyan-300">تخصيص الألوان</h3>
 
                 <div className="space-y-1.5">
-                  <span className="text-xs text-slate-400">لون الجسم الأساسي</span>
+                  <span className="text-xs text-slate-400">لون السترة والملابس</span>
                   <div className="flex items-center gap-2">
                     {PRIMARY_SWATCHES.map((color) => (
                       <button
                         key={color}
                         type="button"
-                        aria-label={`لون الجسم ${color}`}
+                        aria-label={`لون السترة ${color}`}
                         onClick={() => onUpdateSettings({ primaryColor: color })}
                         className={`w-8 h-8 rounded-full border-2 transition-transform ${
                           settings.primaryColor === color
@@ -401,7 +402,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  <span className="text-xs text-slate-400">لون الحواف والملابس</span>
+                  <span className="text-xs text-slate-400">لون الإضاءة والحواف التقنية</span>
                   <div className="flex items-center gap-2">
                     {ACCENT_SWATCHES.map((color) => (
                       <button
@@ -421,7 +422,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  <span className="text-xs text-slate-400">لون العينين والابتسامة</span>
+                  <span className="text-xs text-slate-400">لون العيون وخصلة الشعر</span>
                   <div className="flex items-center gap-2">
                     {EYE_SWATCHES.map((color) => (
                       <button
@@ -466,16 +467,19 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                   />
                 </label>
 
-                {onExportGLB && (
-                  <button
-                    type="button"
-                    onClick={onExportGLB}
-                    className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-sm font-semibold text-cyan-300 transition-colors"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>تصدير الشخصية بصيغة GLB مع العظام والحركات</span>
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {onExportGLB && (
+                    <button
+                      type="button"
+                      onClick={onExportGLB}
+                      className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-sm font-semibold text-sky-300 transition-colors"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>تصدير النموذج ثلاثي الأبعاد GLB</span>
+                    </button>
+                  )}
+                  <PWAInstallButton />
+                </div>
               </section>
             </>
           )}

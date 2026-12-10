@@ -20,81 +20,81 @@ export interface VoicePreset {
 
 export const VOICE_PRESETS: VoicePreset[] = [
   {
-    id: 'child_boy',
-    labelAr: 'صوت طفل',
-    labelEn: 'Child Boy',
-    geminiVoiceName: 'Puck',
-    ttsModel: 'gemini-3.8-flash-tts',
-    stylePrompt:
-      'Playful, cheerful, bright young boy robot child voice, curious and energetic with light youthful pitch.',
-    defaultPitch: 1.24,
-    defaultRate: 1.04,
-  },
-  {
-    id: 'child_girl',
-    labelAr: 'صوت طفلة',
-    labelEn: 'Child Girl',
-    geminiVoiceName: 'Leda',
-    ttsModel: 'gemini-3.8-flash-tts',
-    stylePrompt:
-      'Sweet, bright, expressive young girl child voice, warm, curious, and friendly.',
-    defaultPitch: 1.28,
-    defaultRate: 1.03,
-  },
-  {
     id: 'young_man',
-    labelAr: 'صوت شاب',
-    labelEn: 'Young Man',
+    labelAr: 'صوت شاب عربي',
+    labelEn: 'Young Man (Natural)',
     geminiVoiceName: 'Zephyr',
     ttsModel: 'gemini-3.8-flash-lite-tts',
     stylePrompt:
-      'Friendly, modern, upbeat young man voice, conversational and natural.',
-    defaultPitch: 1.02,
+      'Natural, warm, expressive young Arab man voice with fluent pronunciation, clear pacing, and friendly human cadence.',
+    defaultPitch: 1.0,
+    defaultRate: 1.0,
+  },
+  {
+    id: 'adult_woman',
+    labelAr: 'صوت فتاة عربية',
+    labelEn: 'Young Woman (Natural)',
+    geminiVoiceName: 'Kore',
+    ttsModel: 'gemini-3.8-flash-lite-tts',
+    stylePrompt:
+      'Clear, warm, natural young woman voice, articulate, expressive, and fluent in Arabic and global languages.',
+    defaultPitch: 1.03,
     defaultRate: 1.0,
   },
   {
     id: 'adult_man',
-    labelAr: 'صوت رجل',
-    labelEn: 'Adult Man',
+    labelAr: 'صوت شاب هادئ',
+    labelEn: 'Calm Man',
     geminiVoiceName: 'Fenrir',
     ttsModel: 'gemini-3.8-flash-lite-tts',
     stylePrompt:
-      'Warm, calm, resonant adult male voice, steady and reassuring.',
-    defaultPitch: 0.9,
+      'Warm, calm, resonant male companion voice, steady, reassuring, and natural.',
+    defaultPitch: 0.94,
     defaultRate: 0.98,
-  },
-  {
-    id: 'adult_woman',
-    labelAr: 'صوت امرأة',
-    labelEn: 'Adult Woman',
-    geminiVoiceName: 'Kore',
-    ttsModel: 'gemini-3.8-flash-lite-tts',
-    stylePrompt:
-      'Clear, warm, natural adult woman voice, articulate and expressive.',
-    defaultPitch: 1.05,
-    defaultRate: 1.0,
   },
   {
     id: 'formal',
-    labelAr: 'صوت رسمي',
-    labelEn: 'Formal Voice',
+    labelAr: 'صوت رسمي متزن',
+    labelEn: 'Formal Assistant',
     geminiVoiceName: 'Orus',
     ttsModel: 'gemini-3.8-flash-lite-tts',
     stylePrompt:
-      'Crisp, composed, formal executive assistant voice with measured diction.',
-    defaultPitch: 0.96,
-    defaultRate: 0.96,
+      'Crisp, composed, confident personal assistant voice with clear studio diction.',
+    defaultPitch: 0.98,
+    defaultRate: 0.98,
   },
   {
     id: 'radio',
-    labelAr: 'صوت إذاعي',
-    labelEn: 'Radio Broadcaster',
+    labelAr: 'صوت إذاعي عميق',
+    labelEn: 'Studio Host',
     geminiVoiceName: 'Charon',
     ttsModel: 'gemini-3.8-flash-tts',
     stylePrompt:
-      'Rich, charismatic radio broadcaster and studio host voice, dramatic clarity and warm authority.',
-    defaultPitch: 0.92,
+      'Rich, charismatic studio broadcaster voice with dramatic clarity and warm authority.',
+    defaultPitch: 0.93,
     defaultRate: 0.98,
+  },
+  {
+    id: 'child_boy',
+    labelAr: 'صوت فتى مرح',
+    labelEn: 'Youthful Boy',
+    geminiVoiceName: 'Puck',
+    ttsModel: 'gemini-3.8-flash-tts',
+    stylePrompt:
+      'Cheerful, bright, energetic youthful boy voice with natural curious intonation.',
+    defaultPitch: 1.14,
+    defaultRate: 1.02,
+  },
+  {
+    id: 'child_girl',
+    labelAr: 'صوت طفلة لطيفة',
+    labelEn: 'Sweet Girl',
+    geminiVoiceName: 'Leda',
+    ttsModel: 'gemini-3.8-flash-tts',
+    stylePrompt:
+      'Sweet, bright, expressive young girl voice, warm and natural.',
+    defaultPitch: 1.18,
+    defaultRate: 1.02,
   },
 ];
 
@@ -225,22 +225,24 @@ export const ANIMATION_CATALOG: { id: AnimationState; labelAr: string; labelEn: 
   { id: 'thinking', labelAr: 'تفكير', labelEn: 'Thinking' },
   { id: 'listening', labelAr: 'استماع', labelEn: 'Listening' },
   { id: 'talking', labelAr: 'تحدث', labelEn: 'Talking' },
+  { id: 'searching', labelAr: 'بحث ذكي', labelEn: 'Searching' },
   { id: 'sleeping', labelAr: 'نوم', labelEn: 'Sleeping' },
   { id: 'happy', labelAr: 'سعادة', labelEn: 'Happy' },
   { id: 'sad', labelAr: 'حزن', labelEn: 'Sad' },
   { id: 'surprised', labelAr: 'دهشة', labelEn: 'Surprised' },
+  { id: 'error', labelAr: 'اعتذار / خطأ', labelEn: 'Error' },
 ];
 
 export const OUTFIT_CATALOG: { id: OutfitId; labelAr: string; labelEn: string }[] = [
-  { id: 'classic', labelAr: 'كلاسيكي', labelEn: 'Classic' },
-  { id: 'hoodie', labelAr: 'هودي لطيف', labelEn: 'Cozy Hoodie' },
-  { id: 'astronaut', labelAr: 'رائد فضاء', labelEn: 'Astronaut' },
-  { id: 'explorer', labelAr: 'مستكشف', labelEn: 'Explorer' },
-  { id: 'royal', labelAr: 'تاج ملكي', labelEn: 'Royal Crown' },
+  { id: 'classic', labelAr: 'سترة تكتيكية', labelEn: 'Tactical Gear' },
+  { id: 'hoodie', labelAr: 'هودي تقني', labelEn: 'Tech Hoodie' },
+  { id: 'astronaut', labelAr: 'بدلة فضائية', labelEn: 'Exo Suit' },
+  { id: 'explorer', labelAr: 'مستكشف ذكي', labelEn: 'Cyber Explorer' },
+  { id: 'royal', labelAr: 'وشاح ملكي', labelEn: 'Royal Cyber' },
 ];
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
-  voiceId: 'child_boy',
+  voiceId: 'young_man',
   speechRate: 1.0,
   speechPitch: 1.0,
   language: 'auto',
@@ -249,9 +251,9 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   continuousMode: false,
   ecoMode: false,
   outfit: 'classic',
-  primaryColor: '#eef4ff',
-  accentColor: '#06b6d4',
-  eyeColor: '#22d3ee',
+  primaryColor: '#4f5539',
+  accentColor: '#666b4c',
+  eyeColor: '#5b7c87',
 };
 
 export function getVoicePreset(voiceId: VoiceId): VoicePreset {

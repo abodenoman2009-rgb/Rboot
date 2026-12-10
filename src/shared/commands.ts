@@ -27,8 +27,8 @@ const COMMAND_RULES: Array<{
       /^(?:امش|امشِ|امشي|تمشى|تمش|تحرك|تقدم|سر للأمام|سير|walk|walk around|move forward)[\s!.]*$/i,
       /(?:من فضلك|لو سمحت|يا روبوت|روبوت)?\s*(?:امش|امشِ|امشي|تحرك للأمام|walk)\s*$/i,
     ],
-    replyAr: 'حاضر! أنا أمشي الآن خطوة بخطوة.',
-    replyEn: 'Sure! I am walking right now.',
+    replyAr: 'بكل سرور، سأتمشى قليلاً الآن.',
+    replyEn: 'Sure! Taking a walk across the stage now.',
     moveTarget: { x: 0.75, z: 0.65 },
   },
   {
@@ -38,8 +38,8 @@ const COMMAND_RULES: Array<{
       /^(?:اركض|اجر|اجرِ|اجري|اركض بسرعة|اسرع|run|sprint|run fast)[\s!.]*$/i,
       /(?:من فضلك|يا روبوت)?\s*(?:اركض|اجرِ|اجري|run)\s*$/i,
     ],
-    replyAr: 'هيا بنا! أنا أركض بسرعة الآن!',
-    replyEn: 'Wheee! I am running fast now!',
+    replyAr: 'حسناً! لننطلق بسرعة الآن.',
+    replyEn: 'Alright! Picking up speed now.',
     moveTarget: { x: -0.9, z: 0.8 },
   },
   {
@@ -49,8 +49,8 @@ const COMMAND_RULES: Array<{
       /^(?:اجلس|اقعد|اجلس هنا|قعد|sit|sit down)[\s!.]*$/i,
       /(?:من فضلك|يا روبوت)?\s*(?:اجلس|اقعد|sit down)\s*$/i,
     ],
-    replyAr: 'حاضر، سأجلس وأرتاح قليلاً.',
-    replyEn: 'Okay, sitting down nicely now.',
+    replyAr: 'حاضر، سأجلس هنا بهدوء وأستمع إليك.',
+    replyEn: 'Okay, sitting down comfortably.',
     moveTarget: { x: 0, z: 0 },
   },
   {
@@ -60,7 +60,7 @@ const COMMAND_RULES: Array<{
       /^(?:قف|اوقف|انهض|قوم|قم|وقف|stand|stand up|get up)[\s!.]*$/i,
       /(?:من فضلك|يا روبوت)?\s*(?:قف|انهض|قم|stand up)\s*$/i,
     ],
-    replyAr: 'أنا واقف ومستعد لخدمتك!',
+    replyAr: 'أنا واقف الآن وجاهز لمساعدتك في أي شيء.',
     replyEn: 'Standing up and ready to help!',
     moveTarget: { x: 0, z: 0 },
   },
@@ -71,8 +71,8 @@ const COMMAND_RULES: Array<{
       /^(?:تعال|تعال هنا|اقترب|قرب|جي عندي|come|come here|approach)[\s!.]*$/i,
       /(?:من فضلك|يا روبوت)?\s*(?:تعال هنا|اقترب|تعال|come here)\s*$/i,
     ],
-    replyAr: 'أنا قادم إليك الآن!',
-    replyEn: 'Coming right over to you!',
+    replyAr: 'أنا قادم نحوك الآن.',
+    replyEn: 'Coming right over to you.',
     moveTarget: { x: 0, z: 1.15 },
   },
   {
@@ -82,8 +82,8 @@ const COMMAND_RULES: Array<{
       /^(?:ارقص|رقص|ارقص لي|هز|dance|do a dance|boogie)[\s!.]*$/i,
       /(?:من فضلك|يا روبوت)?\s*(?:ارقص|dance)\s*$/i,
     ],
-    replyAr: 'يلا نحتفل! شاهد رقصتي اللطيفة!',
-    replyEn: 'Let’s dance! Watch my happy moves!',
+    replyAr: 'يلا نغيّر الجو قليلاً! شاهد هذه الحركة.',
+    replyEn: 'Let’s vibe! Watch these moves.',
   },
   {
     animation: 'waving',
@@ -92,8 +92,8 @@ const COMMAND_RULES: Array<{
       /^(?:لوح|لوّح|لوح بيدك|سلم|أشر بيدك|wave|wave your hand|say hi)[\s!.]*$/i,
       /(?:من فضلك|يا روبوت)?\s*(?:لوح بيدك|لوح|سلم|wave)\s*$/i,
     ],
-    replyAr: 'أهلاً بك! ألوّح لك بيدي بكل سعادة!',
-    replyEn: 'Hello there! Waving happily to you!',
+    replyAr: 'أهلاً بك! يسعدني رؤيتك كثيراً.',
+    replyEn: 'Hey there! Great to see you.',
   },
   {
     animation: 'laughing',
@@ -102,8 +102,8 @@ const COMMAND_RULES: Array<{
       /^(?:اضحك|قهقه|اضحك بصوت|laugh|haha|giggle)[\s!.]*$/i,
       /(?:من فضلك|يا روبوت)?\s*(?:اضحك|laugh)\s*$/i,
     ],
-    replyAr: 'هاهاها! الضحك معك يجعل يومي أجمل!',
-    replyEn: 'Hahaha! Laughing with you makes me so happy!',
+    replyAr: 'هاهاها! دائماً ما تجعل الأجواء أجمل.',
+    replyEn: 'Hahaha! Good energy makes everything better.',
   },
   {
     animation: 'thinking',
@@ -111,8 +111,8 @@ const COMMAND_RULES: Array<{
     patterns: [
       /^(?:فكر|فكّر|تأمل|think|ponder)[\s!.]*$/i,
     ],
-    replyAr: 'هممم... دعني أفكر بعمق!',
-    replyEn: 'Hmm... let me think carefully!',
+    replyAr: 'هممم... دعني أرتب أفكاري بتركيز.',
+    replyEn: 'Hmm... let me think about that carefully.',
   },
   {
     animation: 'sleeping',
@@ -121,8 +121,8 @@ const COMMAND_RULES: Array<{
       /^(?:نم|نام|ارقد|اخلد للنوم|sleep|go to sleep|nap|goodnight)[\s!.]*$/i,
       /(?:من فضلك|يا روبوت)?\s*(?:نم|نام|go to sleep)\s*$/i,
     ],
-    replyAr: 'تصبح على خير... سأغفو قليلاً الآن.',
-    replyEn: 'Goodnight... taking a little robot nap now.',
+    replyAr: 'سأرتاح قليلاً الآن، نادِني متى احتجتني.',
+    replyEn: 'Resting for a moment—call me anytime.',
     moveTarget: { x: 0, z: 0 },
   },
   {
@@ -132,8 +132,8 @@ const COMMAND_RULES: Array<{
       /^(?:استيقظ|اصح|اصحَ|اصحى|افق|قم من النوم|wake up|wake)[\s!.]*$/i,
       /(?:من فضلك|يا روبوت)?\s*(?:استيقظ|اصحى|wake up)\s*$/i,
     ],
-    replyAr: 'صباح النشاط! لقد استيقظت وأنا بكامل طاقتي!',
-    replyEn: 'I am wide awake and full of energy!',
+    replyAr: 'أهلاً من جديد! أنا بكامل تركيزي وطاقتي.',
+    replyEn: 'Wide awake and ready to dive in!',
     moveTarget: { x: 0, z: 0 },
   },
   {
@@ -142,8 +142,8 @@ const COMMAND_RULES: Array<{
     patterns: [
       /^(?:افرح|ابتسم|كن سعيدا|كن سعيداً|be happy|smile|cheer)[\s!.]*$/i,
     ],
-    replyAr: 'يا فرحتي! أنا سعيد جداً بوجودك!',
-    replyEn: 'Yay! I am super happy to be with you!',
+    replyAr: 'الابتسامة تليق بنا! أتمنى لك يوماً رائعاً.',
+    replyEn: 'Smiling bright—wishing you an awesome day!',
   },
   {
     animation: 'sad',
@@ -151,8 +151,8 @@ const COMMAND_RULES: Array<{
     patterns: [
       /^(?:احزن|كن حزينا|كن حزيناً|be sad|act sad)[\s!.]*$/i,
     ],
-    replyAr: 'أوه... أشعر ببعض الحزن الآن، لكنني أثق أنك ستسعدني.',
-    replyEn: 'Aww... feeling a little blue right now.',
+    replyAr: 'أشعر ببعض التأثر الآن، لكنني هنا لأجلك دائماً.',
+    replyEn: 'Feeling a bit blue, though I’m always here with you.',
   },
   {
     animation: 'surprised',
@@ -160,8 +160,8 @@ const COMMAND_RULES: Array<{
     patterns: [
       /^(?:تفاجأ|اندهش|تعجب|be surprised|act surprised|wow)[\s!.]*$/i,
     ],
-    replyAr: 'واو! يا للمفاجأة المذهلة!',
-    replyEn: 'Whoa! What a big surprise!',
+    replyAr: 'حقاً؟ يا لها من مفاجأة مدهشة!',
+    replyEn: 'Whoa! That is genuinely surprising!',
   },
 ];
 

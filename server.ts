@@ -65,10 +65,12 @@ const VALID_ANIMATIONS = new Set<AnimationState>([
   'thinking',
   'listening',
   'talking',
+  'searching',
   'sleeping',
   'happy',
   'sad',
   'surprised',
+  'error',
 ]);
 
 const VALID_EMOTIONS = new Set<EmotionState>([
@@ -78,16 +80,19 @@ const VALID_EMOTIONS = new Set<EmotionState>([
   'thinking',
   'listening',
   'talking',
+  'searching',
   'sleeping',
   'sad',
   'surprised',
+  'error',
 ]);
 
 function buildSystemInstruction(
   language: LanguageId,
   dialect: ArabicDialectId,
   autoDetectLang: boolean,
-  usedSearch: boolean
+  usedSearch: boolean,
+  hasImage: boolean
 ): string {
   const dialectInfo =
     ARABIC_DIALECTS.find((d) => d.id === dialect) ?? ARABIC_DIALECTS[0];
@@ -102,22 +107,29 @@ function buildSystemInstruction(
   const dialectDirective =
     language === 'en' || language === 'fr' || language === 'es' || language === 'de'
       ? ''
-      : `Arabic Dialect Rule: ${dialectInfo.promptHint} If the user speaks a specific Yemeni sub-dialect (Sanaani / Adeni / Taizi), Saudi, Egyptian, Gulf, Levantine, Iraqi, or Moroccan dialect, mirror their exact dialect warmly and naturally.`;
+      : `Arabic Dialect Rule: ${dialectInfo.promptHint} If the user speaks a specific Yemeni sub-dialect (Sanaani / Adeni / Taizi), Saudi, Egyptian, Gulf, Levantine, Iraqi, or Moroccan dialect, mirror their exact dialect naturally and respectfully.`;
 
   const searchDirective = usedSearch
-    ? 'Live Web Search Grounding is active for this request. Summarize and compare real findings from search results clearly, and do not invent URLs or facts.'
-    : 'No live web search was invoked for this turn; answer from your knowledge and never claim you browsed the live web if you did not.';
+    ? 'Live Web Search Grounding IS ACTIVE for this request. Summarize real search findings clearly and concisely, explicitly distinguish confirmed facts found in sources from unconfirmed or uncertain claims, and NEVER invent URLs or facts.'
+    : 'No live web search was invoked for this turn; answer directly from your deep knowledge and never claim you browsed the live web if you did not.';
+
+  const imageDirective = hasImage
+    ? 'The user attached an image. Analyze the visual details accurately, describe what matters, and answer their question directly based on what is actually visible in the image.'
+    : '';
 
   return [
-    'You are Robo Baby AI (روبوت طفل ذكي), an adorable, intelligent, witty, and warm 3D baby robot companion.',
-    'Keep explanations clear, accessible, and engaging; you can joke kindly, show curiosity, and adapt to the user.',
+    'You are the intelligent 3D AI Anime Boy Companion in Robo Baby AI — a warm, sharp, charismatic, and genuinely helpful personal companion living on screen.',
+    'Style & Intelligence Rules:',
+    '- Answer directly and insightfully with varied, natural phrasing (NEVER repeat generic canned greetings on every turn).',
+    '- Remember full conversation context, explain science/tech/coding clearly, help with writing/translation/brainstorming, and keep spoken-friendly clarity.',
     langDirective,
     dialectDirective,
     searchDirective,
-    'At the very end of your response, on a new line, output strictly one metadata tag in this exact format so the 3D engine can animate your body and face:',
-    '[ROBO_META:{"animation":"talking","emotion":"happy","detectedLanguage":"ar","detectedDialect":"yemeni_sanaani"}]',
-    'Allowed animations: idle, walking, running, sitting, standing, dancing, waving, laughing, thinking, listening, talking, sleeping, happy, sad, surprised.',
-    'Allowed emotions: neutral, happy, laughing, thinking, listening, talking, sleeping, sad, surprised.',
+    imageDirective,
+    'At the very end of your response, on a new line, output strictly one metadata tag in this exact format so the 3D Anime Boy character animates and expresses his face accurately:',
+    '[ROBO_META:{"animation":"talking","emotion":"happy","detectedLanguage":"ar","detectedDialect":"auto"}]',
+    'Allowed animations: idle, walking, running, sitting, standing, dancing, waving, laughing, thinking, listening, talking, searching, sleeping, happy, sad, surprised, error.',
+    'Allowed emotions: neutral, happy, laughing, thinking, listening, talking, searching, sleeping, sad, surprised, error.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -209,13 +221,13 @@ function isRetryableUpstreamError(error: unknown): boolean {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, hasApiKey: Boolean(GEMINI_API_KEY) });
   });
 
-  // 1. AI Chat + Real Google Search Grounding
+  // 1. AI Chat + Multimodal Image Analysis + Real Google Search Grounding
   app.post('/api/chat', async (req, res) => {
     try {
       if (!GEMINI_API_KEY) {
@@ -224,12 +236,13 @@ async function startServer() {
       }
 
       const {
-        message,
+        message = '',
         history = [],
         language = 'auto',
         dialect = 'auto',
         autoDetectLang = true,
         forceSearch = false,
+        image,
       } = req.body as {
         message?: string;
         history?: Array<{ role: 'user' | 'assistant'; text: string }>;
@@ -237,27 +250,53 @@ async function startServer() {
         dialect?: ArabicDialectId;
         autoDetectLang?: boolean;
         forceSearch?: boolean;
+        image?: { data?: string; mimeType?: string } | null;
       };
 
-      if (!message || typeof message !== 'string' || !message.trim()) {
-        res.status(400).json({ error: 'Message text is required.' });
+      const trimmedMessage = typeof message === 'string' ? message.trim() : '';
+      const hasValidImage = Boolean(
+        image &&
+          typeof image.data === 'string' &&
+          image.data.length > 0 &&
+          typeof image.mimeType === 'string' &&
+          /^image\/(png|jpeg|jpg|webp|gif)$/i.test(image.mimeType)
+      );
+
+      if (!trimmedMessage && !hasValidImage) {
+        res.status(400).json({ error: 'Message text or image is required.' });
         return;
       }
 
-      const useSearch = Boolean(forceSearch) || shouldTriggerWebSearch(message);
+      const useSearch = Boolean(forceSearch) || shouldTriggerWebSearch(trimmedMessage);
       const systemInstruction = buildSystemInstruction(
         language,
         dialect,
         autoDetectLang,
-        useSearch
+        useSearch,
+        hasValidImage
       );
 
+      const userParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [];
+      if (hasValidImage && image?.data && image.mimeType) {
+        userParts.push({
+          inlineData: {
+            mimeType: image.mimeType,
+            data: image.data,
+          },
+        });
+      }
+      userParts.push({
+        text: trimmedMessage || 'حلل هذه الصورة واشرح محتواها بوضوح.',
+      });
+
       const contents = [
-        ...history.slice(-12).map((item) => ({
+        ...history.slice(-14).map((item) => ({
           role: item.role === 'assistant' ? 'model' : 'user',
           parts: [{ text: item.text }],
         })),
-        { role: 'user', parts: [{ text: message.trim() }] },
+        { role: 'user', parts: userParts },
       ];
 
       let response;
@@ -333,7 +372,7 @@ async function startServer() {
 
       const {
         text,
-        voiceId = 'child_boy',
+        voiceId = 'young_man',
         emotion = 'neutral',
       } = req.body as {
         text?: string;
@@ -467,7 +506,7 @@ async function startServer() {
     }
 
     const reqUrl = new URL(req.url ?? '/api/live', `http://${req.headers.host}`);
-    const voiceId = (reqUrl.searchParams.get('voiceId') || 'child_boy') as VoiceId;
+    const voiceId = (reqUrl.searchParams.get('voiceId') || 'young_man') as VoiceId;
     const dialect = (reqUrl.searchParams.get('dialect') || 'auto') as ArabicDialectId;
     const language = (reqUrl.searchParams.get('language') || 'auto') as LanguageId;
     const preset = getVoicePreset(voiceId);
@@ -475,19 +514,19 @@ async function startServer() {
 
     const triggerAnimationTool: FunctionDeclaration = {
       name: 'triggerRobotAnimation',
-      description: 'Trigger a 3D movement or facial expression on Robo Baby AI.',
+      description: 'Trigger a 3D movement or facial expression on the AI Anime Boy Companion.',
       parameters: {
         type: Type.OBJECT,
         properties: {
           animation: {
             type: Type.STRING,
             description:
-              'One of: idle, walking, running, sitting, standing, dancing, waving, laughing, thinking, listening, talking, sleeping, happy, sad, surprised',
+              'One of: idle, walking, running, sitting, standing, dancing, waving, laughing, thinking, listening, talking, searching, sleeping, happy, sad, surprised, error',
           },
           emotion: {
             type: Type.STRING,
             description:
-              'One of: neutral, happy, laughing, thinking, listening, talking, sleeping, sad, surprised',
+              'One of: neutral, happy, laughing, thinking, listening, talking, searching, sleeping, sad, surprised, error',
           },
         },
         required: ['animation', 'emotion'],
@@ -509,9 +548,9 @@ async function startServer() {
           },
           tools: [{ functionDeclarations: [triggerAnimationTool] }],
           systemInstruction: [
-            'You are Robo Baby AI, a cute, expressive, smart 3D baby robot.',
+            'You are the intelligent 3D AI Anime Boy Companion in Robo Baby AI — natural, warm, sharp, and expressive.',
             `Language preference: ${language}. Arabic Dialect preference: ${dialectInfo.promptHint}`,
-            'Speak naturally, warmly, and concisely. Call triggerRobotAnimation when the user asks you to move, dance, wave, sit, stand, sleep, laugh, or express an emotion.',
+            'Speak naturally with realistic human warmth and concise clarity. Call triggerRobotAnimation when the user asks you to move, dance, wave, sit, stand, sleep, laugh, search, or express an emotion.',
           ].join('\n'),
         },
         callbacks: {

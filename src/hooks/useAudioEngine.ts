@@ -51,12 +51,16 @@ export function useAudioEngine({
   const [isLiveConnected, setIsLiveConnected] = useState(false);
   const [isLiveConnecting, setIsLiveConnecting] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [analyserNode, setAnalyserNode] = useState<AnalyserNode | null>(null);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const micMutedRef = useRef(micMuted);
   micMutedRef.current = micMuted;
+  const isMutedRef = useRef(isMuted);
+  isMutedRef.current = isMuted;
   const onUserTranscriptRef = useRef(onUserTranscript);
   onUserTranscriptRef.current = onUserTranscript;
   const onLiveModelTranscriptRef = useRef(onLiveModelTranscript);
@@ -70,6 +74,8 @@ export function useAudioEngine({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
+  const speechSeqRef = useRef(0);
+  const ttsCacheRef = useRef<Map<string, string>>(new Map());
 
   // Turn-based Mic Recording refs
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -100,12 +106,18 @@ export function useAudioEngine({
       setAnalyserNode(analyser);
     }
     if (audioCtxRef.current.state === 'suspended') {
-      await audioCtxRef.current.resume();
+      await audioCtxRef.current.resume().catch(() => {});
     }
     return { ctx: audioCtxRef.current, analyser: analyserRef.current! };
   }, []);
 
+  // Call synchronously on user tap/submit so mobile Safari/Chrome unlocks audio before async fetches
+  const primeAudio = useCallback(() => {
+    void ensurePlaybackAudioContext();
+  }, [ensurePlaybackAudioContext]);
+
   const stopSpeaking = useCallback(() => {
+    speechSeqRef.current += 1;
     if (ttsAbortRef.current) {
       ttsAbortRef.current.abort();
       ttsAbortRef.current = null;
@@ -133,49 +145,81 @@ export function useAudioEngine({
       nextStartTimeRef.current = liveOutputCtxRef.current.currentTime;
     }
     setIsSpeaking(false);
+    setSpeakingMessageId(null);
   }, []);
+
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      if (next) {
+        stopSpeaking();
+      }
+      return next;
+    });
+  }, [stopSpeaking]);
 
   const speakText = useCallback(
     async (
       text: string,
       overrideVoiceId?: VoiceId,
-      emotion: EmotionState = 'neutral'
+      emotion: EmotionState = 'neutral',
+      messageId?: string,
+      ignoreMute = false
     ): Promise<void> => {
       const clean = text.trim();
       if (!clean) return;
+      if (isMutedRef.current && !ignoreMute) return;
 
       stopSpeaking();
+      const seq = ++speechSeqRef.current;
       const controller = new AbortController();
       ttsAbortRef.current = controller;
 
       try {
         const currentSettings = settingsRef.current;
-        const res = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            text: clean,
-            voiceId: overrideVoiceId ?? currentSettings.voiceId,
-            emotion,
-          }),
-        });
+        const activeVoice = overrideVoiceId ?? currentSettings.voiceId;
+        const cacheKey = `${activeVoice}:${emotion}:${clean}`;
+        let audioBase64 = ttsCacheRef.current.get(cacheKey);
 
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.error || 'فشل توليد الصوت');
+        if (!audioBase64) {
+          const res = await fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              text: clean,
+              voiceId: activeVoice,
+              emotion,
+            }),
+          });
+
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.error || 'فشل توليد الصوت');
+          }
+
+          const data = (await res.json()) as { audioBase64?: string };
+          if (!data.audioBase64) return;
+          audioBase64 = data.audioBase64;
+          if (ttsCacheRef.current.size > 24) {
+            const firstKey = ttsCacheRef.current.keys().next().value;
+            if (firstKey) ttsCacheRef.current.delete(firstKey);
+          }
+          ttsCacheRef.current.set(cacheKey, audioBase64);
         }
 
-        const data = (await res.json()) as { audioBase64?: string };
-        if (!data.audioBase64 || controller.signal.aborted) return;
+        if (controller.signal.aborted || seq !== speechSeqRef.current) return;
+        if (isMutedRef.current && !ignoreMute) return;
 
         const { ctx, analyser } = await ensurePlaybackAudioContext();
-        const wavBytes = base64ToUint8Array(data.audioBase64);
+        if (controller.signal.aborted || seq !== speechSeqRef.current) return;
+
+        const wavBytes = base64ToUint8Array(audioBase64);
         const wavBuffer = new ArrayBuffer(wavBytes.byteLength);
         new Uint8Array(wavBuffer).set(wavBytes);
         const audioBuffer = await ctx.decodeAudioData(wavBuffer);
 
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || seq !== speechSeqRef.current) return;
 
         const source = ctx.createBufferSource();
         source.buffer = audioBuffer;
@@ -183,18 +227,19 @@ export function useAudioEngine({
           1.8,
           Math.max(0.6, currentSettings.speechRate)
         );
-        // Apply user pitch shift cleanly
         source.detune.value = (currentSettings.speechPitch - 1) * 700;
         source.connect(analyser);
         activeSourceRef.current = source;
         setAnalyserNode(analyser);
         setIsSpeaking(true);
+        setSpeakingMessageId(messageId ?? null);
 
         await new Promise<void>((resolve) => {
           source.onended = () => {
             if (activeSourceRef.current === source) {
               activeSourceRef.current = null;
               setIsSpeaking(false);
+              setSpeakingMessageId(null);
             }
             resolve();
           };
@@ -203,6 +248,7 @@ export function useAudioEngine({
       } catch (err) {
         if ((err as Error).name === 'AbortError') return;
         setIsSpeaking(false);
+        setSpeakingMessageId(null);
         onErrorRef.current?.(
           err instanceof Error ? err.message : 'تعذر تشغيل الصوت.'
         );
@@ -585,12 +631,16 @@ export function useAudioEngine({
 
   return {
     isSpeaking,
+    speakingMessageId,
     isRecording,
     isTranscribing,
     isLiveConnected,
     isLiveConnecting,
     micMuted,
     setMicMuted,
+    isMuted,
+    toggleMute,
+    primeAudio,
     analyserNode,
     speakText,
     stopSpeaking,
