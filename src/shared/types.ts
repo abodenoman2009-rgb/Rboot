@@ -75,7 +75,16 @@ export type RobotStateMode =
   | 'thinking'
   | 'talking'
   | 'searching'
-  | 'error';
+  | 'error'
+  | 'offline';
+
+export type NetworkTier = 'fast' | 'medium' | 'slow' | 'offline';
+
+export interface LatencyStats {
+  firstTextMs?: number;
+  firstAudioMs?: number;
+  totalMs?: number;
+}
 
 export interface RobotAppearance {
   outfit: OutfitId;
@@ -110,6 +119,8 @@ export interface ChatMessage {
   timestamp: number;
   usedSearch?: boolean;
   imagePreviewUrl?: string;
+  streaming?: boolean;
+  latency?: LatencyStats;
 }
 
 export interface ConversationSummary {

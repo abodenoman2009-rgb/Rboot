@@ -573,6 +573,7 @@ export default function App() {
 
   const handleSelectConversation = useCallback(
     async (convId: string) => {
+      cancelAllProcessing();
       setActiveConvId(convId);
       if (user && isOnline) {
         try {
@@ -590,18 +591,19 @@ export default function App() {
       setShowTranscript(true);
       setDrawerTab(null);
     },
-    [isOnline, user]
+    [cancelAllProcessing, isOnline, user]
   );
 
   const handleNewConversation = useCallback(() => {
+    cancelAllProcessing();
     setActiveConvId(makeId('conv'));
     setMessages([]);
     setPendingImage(null);
     setAnimation('waving');
     setEmotion('happy');
-    setRobotMode('idle');
+    setRobotMode(isOnline ? 'idle' : 'offline');
     setDrawerTab(null);
-  }, []);
+  }, [cancelAllProcessing, isOnline]);
 
   const handleDeleteConversation = useCallback(
     async (convId: string) => {

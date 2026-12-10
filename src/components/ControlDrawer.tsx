@@ -25,6 +25,7 @@ import type {
   AnimationState,
   ChatMessage,
   ConversationSummary,
+  NetworkTier,
   OutfitId,
   UserSettings,
   VoiceId,
@@ -39,6 +40,9 @@ interface ControlDrawerProps {
   onTabChange: (tab: DrawerTab) => void;
   settings: UserSettings;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
+  volume?: number;
+  onUpdateVolume?: (nextVolume: number) => void;
+  networkTier?: NetworkTier;
   currentAnimation: AnimationState;
   onTriggerAnimation: (anim: AnimationState) => void;
   onPreviewVoice: (voiceId: VoiceId) => void;
@@ -67,6 +71,9 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   onTabChange,
   settings,
   onUpdateSettings,
+  volume = 1,
+  onUpdateVolume,
+  networkTier = 'fast',
   currentAnimation,
   onTriggerAnimation,
   onPreviewVoice,
@@ -85,6 +92,15 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   messages,
 }) => {
   if (!activeTab) return null;
+
+  const networkLabel =
+    networkTier === 'offline'
+      ? 'غير متصل'
+      : networkTier === 'slow'
+        ? 'بطيء (وضع التوفير)'
+        : networkTier === 'medium'
+          ? 'متوسط'
+          : 'فائق السرعة';
 
   return (
     <div
@@ -208,6 +224,29 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                     className="w-full accent-cyan-400"
                   />
                 </label>
+
+                {onUpdateVolume && (
+                  <label className="block space-y-1.5">
+                    <div className="flex justify-between text-xs text-slate-300">
+                      <span>مستوى الصوت (Volume)</span>
+                      <span className="font-mono-num text-cyan-300">
+                        {Math.round(volume * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1.5"
+                      step="0.05"
+                      value={volume}
+                      onChange={(e) =>
+                        onUpdateVolume(parseFloat(e.target.value))
+                      }
+                      aria-label="مستوى الصوت"
+                      className="w-full accent-cyan-400"
+                    />
+                  </label>
+                )}
 
                 <label className="block space-y-1.5">
                   <div className="flex justify-between text-xs text-slate-300">
@@ -466,6 +505,11 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                     className="w-4 h-4 accent-cyan-400"
                   />
                 </label>
+
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl border border-slate-800 bg-slate-900/40 text-xs">
+                  <span className="text-slate-400">حالة الاتصال التكيفية</span>
+                  <span className="font-semibold text-cyan-300">{networkLabel}</span>
+                </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   {onExportGLB && (

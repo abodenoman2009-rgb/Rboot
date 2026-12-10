@@ -1,10 +1,14 @@
 import 'dotenv/config';
+import dns from 'node:dns/promises';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
-import express from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  Behavior,
   GoogleGenAI,
+  InteractionStatus,
   Modality,
   ThinkingLevel,
   Type,
@@ -17,11 +21,13 @@ import {
   getVoicePreset,
 } from './src/shared/catalog.ts';
 import { shouldTriggerWebSearch } from './src/shared/commands.ts';
+import { createMetaTagStripper } from './src/shared/streamingMeta.ts';
 import type {
   AnimationState,
   ArabicDialectId,
   EmotionState,
   LanguageId,
+  NetworkTier,
   SearchSource,
   VoiceId,
 } from './src/shared/types.ts';
@@ -36,8 +42,16 @@ const ai = new GoogleGenAI({
   },
 });
 
-// Dedicated v1beta clients for Gemini 3.8 TTS and Gemini 4 Live API
+// Dedicated v1beta clients for Gemini 3.8 TTS, Gemini 3.5 Transcribe, and Gemini 4 Live API
 const ttsAi = new GoogleGenAI({
+  apiKey: GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+const transcribeAi = new GoogleGenAI({
   apiKey: GEMINI_API_KEY,
   apiVersion: 'v1beta',
   httpOptions: {
@@ -87,12 +101,178 @@ const VALID_EMOTIONS = new Set<EmotionState>([
   'error',
 ]);
 
+// --- Security: Per-IP Sliding-Window Rate Limiter ---
+const rateBucket = new Map<string, { count: number; resetAt: number }>();
+
+// --- Fast-Failover Circuit Breaker for High-Demand Upstream Spikes ---
+let hydrogenCoolUntil = 0;
+
+function rateLimitApi(req: Request, res: Response, next: NextFunction) {
+  if (req.path === '/api/health') {
+    next();
+    return;
+  }
+  const ip = req.ip || req.socket.remoteAddress || 'local';
+  const now = Date.now();
+  const entry = rateBucket.get(ip);
+  if (!entry || now > entry.resetAt) {
+    rateBucket.set(ip, { count: 1, resetAt: now + 60_000 });
+    next();
+    return;
+  }
+  if (entry.count >= 120) {
+    const retrySec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+    res.setHeader('Retry-After', String(retrySec));
+    res.status(429).json({
+      error: 'تم تجاوز معدل الطلبات المسموح مؤقتاً. انتظر بضع ثوانٍ ثم أعد المحاولة.',
+    });
+    return;
+  }
+  entry.count += 1;
+  next();
+}
+
+// Periodically prune expired rate-limit entries to keep memory flat
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, entry] of rateBucket.entries()) {
+    if (now > entry.resetAt) rateBucket.delete(ip);
+  }
+}, 120_000).unref();
+
+// --- Security: SSRF-Safe Public Webpage Reader ---
+function isPrivateOrLocalIp(ip: string): boolean {
+  const cleaned = ip.replace(/^::ffff:/i, '');
+  if (net.isIPv4(cleaned)) {
+    const parts = cleaned.split('.').map(Number);
+    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    return false;
+  }
+  if (net.isIPv6(cleaned)) {
+    const lower = cleaned.toLowerCase();
+    return (
+      lower === '::1' ||
+      lower.startsWith('fe80:') ||
+      lower.startsWith('fc') ||
+      lower.startsWith('fd')
+    );
+  }
+  return true;
+}
+
+async function fetchPublicPageSummary(rawUrl: string): Promise<{
+  ok: boolean;
+  url: string;
+  title?: string;
+  excerpt?: string;
+  error?: string;
+}> {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, url: rawUrl, error: 'Only HTTP/HTTPS public URLs are allowed.' };
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      (net.isIP(host) && isPrivateOrLocalIp(host))
+    ) {
+      return { ok: false, url: rawUrl, error: 'Private or local addresses are blocked.' };
+    }
+
+    const resolved = await dns.lookup(host, { all: true }).catch(() => []);
+    if (resolved.length === 0 || resolved.some((r) => isPrivateOrLocalIp(r.address))) {
+      return { ok: false, url: rawUrl, error: 'Host resolves to a restricted network address.' };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const resp = await fetch(parsed.toString(), {
+      method: 'GET',
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'RoboBabyAI-WebReader/1.0 (+public-read)',
+        Accept: 'text/html, text/plain;q=0.9',
+      },
+    }).finally(() => clearTimeout(timer));
+
+    if (!resp.ok) {
+      return {
+        ok: false,
+        url: parsed.toString(),
+        error: `Page returned HTTP ${resp.status} (access restricted or unavailable).`,
+      };
+    }
+
+    const ctype = resp.headers.get('content-type') || '';
+    if (!/(text\/html|text\/plain|application\/xhtml)/i.test(ctype)) {
+      return { ok: false, url: parsed.toString(), error: 'Unsupported non-text content type.' };
+    }
+
+    const rawHtml = (await resp.text()).slice(0, 120_000);
+    const titleMatch = rawHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim().slice(0, 160) : parsed.hostname;
+    const textOnly = rawHtml
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 2600);
+
+    if (!textOnly) {
+      return { ok: false, url: parsed.toString(), error: 'No readable public text extracted.' };
+    }
+    return { ok: true, url: parsed.toString(), title, excerpt: textOnly };
+  } catch (err) {
+    return {
+      ok: false,
+      url: rawUrl,
+      error: err instanceof Error ? err.message : 'Unable to reach public page.',
+    };
+  }
+}
+
+const fetchPublicPageTool: FunctionDeclaration = {
+  name: 'fetchPublicPage',
+  description:
+    'Read publicly accessible text content from a specific http/https URL when a user asks to inspect, summarize, or compare a public web page.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      url: {
+        type: Type.STRING,
+        description: 'The full public http:// or https:// URL to fetch.',
+      },
+    },
+    required: ['url'],
+  },
+};
+
+function safeLogError(label: string, error: unknown) {
+  const raw = error instanceof Error ? error.message : String(error ?? 'Unknown error');
+  // Redact any accidental API key pattern before logging
+  const sanitized = raw.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]');
+  console.error(label, sanitized.slice(0, 400));
+}
+
 function buildSystemInstruction(
   language: LanguageId,
   dialect: ArabicDialectId,
   autoDetectLang: boolean,
   usedSearch: boolean,
-  hasImage: boolean
+  hasImage: boolean,
+  contextSummary = '',
+  networkTier: NetworkTier = 'fast'
 ): string {
   const dialectInfo =
     ARABIC_DIALECTS.find((d) => d.id === dialect) ?? ARABIC_DIALECTS[0];
@@ -110,23 +290,34 @@ function buildSystemInstruction(
       : `Arabic Dialect Rule: ${dialectInfo.promptHint} If the user speaks a specific Yemeni sub-dialect (Sanaani / Adeni / Taizi), Saudi, Egyptian, Gulf, Levantine, Iraqi, or Moroccan dialect, mirror their exact dialect naturally and respectfully.`;
 
   const searchDirective = usedSearch
-    ? 'Live Web Search Grounding IS ACTIVE for this request. Summarize real search findings clearly and concisely, explicitly distinguish confirmed facts found in sources from unconfirmed or uncertain claims, and NEVER invent URLs or facts.'
-    : 'No live web search was invoked for this turn; answer directly from your deep knowledge and never claim you browsed the live web if you did not.';
+    ? 'Live Web Search Grounding IS ACTIVE for this request. Summarize real search findings clearly and concisely, compare key facts when helpful, explicitly distinguish confirmed facts from uncertain claims, and NEVER claim to have opened a blocked/private page or invent URLs.'
+    : 'No live web search was invoked for this turn; answer directly from your knowledge and never claim you browsed a live webpage if you did not.';
 
   const imageDirective = hasImage
     ? 'The user attached an image. Analyze the visual details accurately, describe what matters, and answer their question directly based on what is actually visible in the image.'
     : '';
 
+  const memoryDirective = contextSummary
+    ? `Earlier session context summary (for continuity): ${contextSummary}`
+    : '';
+
+  const brevityDirective =
+    networkTier === 'slow'
+      ? 'Network is currently slow: keep your spoken-friendly response ultra-concise, direct, and crisp (2-4 short sentences).'
+      : 'Keep responses crisp, natural, spoken-friendly, and insightful — lead immediately with the direct answer so voice playback starts naturally without filler.';
+
   return [
-    'You are the intelligent 3D AI Anime Boy Companion in Robo Baby AI — a warm, sharp, charismatic, and genuinely helpful personal companion living on screen.',
+    'You are the intelligent 3D AI Companion in Robo Baby AI — a warm, sharp, charismatic, and genuinely helpful personal companion living on screen.',
     'Style & Intelligence Rules:',
     '- Answer directly and insightfully with varied, natural phrasing (NEVER repeat generic canned greetings on every turn).',
     '- Remember full conversation context, explain science/tech/coding clearly, help with writing/translation/brainstorming, and keep spoken-friendly clarity.',
+    brevityDirective,
     langDirective,
     dialectDirective,
     searchDirective,
     imageDirective,
-    'At the very end of your response, on a new line, output strictly one metadata tag in this exact format so the 3D Anime Boy character animates and expresses his face accurately:',
+    memoryDirective,
+    'At the very end of your response, on a new line, output strictly one metadata tag in this exact format so the 3D companion animates and expresses his face accurately:',
     '[ROBO_META:{"animation":"talking","emotion":"happy","detectedLanguage":"ar","detectedDialect":"auto"}]',
     'Allowed animations: idle, walking, running, sitting, standing, dancing, waving, laughing, thinking, listening, talking, searching, sleeping, happy, sad, surprised, error.',
     'Allowed emotions: neutral, happy, laughing, thinking, listening, talking, searching, sleeping, sad, surprised, error.',
@@ -219,15 +410,263 @@ function isRetryableUpstreamError(error: unknown): boolean {
   return /\b(429|503)\b|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand/i.test(raw);
 }
 
+function extractGroundingSources(
+  groundingChunks: Array<{ web?: { uri?: string; title?: string } }> | undefined
+): SearchSource[] {
+  const seenUrls = new Set<string>();
+  const sources: SearchSource[] = [];
+  for (const chunk of groundingChunks ?? []) {
+    const uri = chunk.web?.uri;
+    const title = chunk.web?.title || uri;
+    if (uri && /^https?:\/\//i.test(uri) && !seenUrls.has(uri)) {
+      seenUrls.add(uri);
+      sources.push({ title: title ?? uri, url: uri });
+    }
+  }
+  return sources.slice(0, 8);
+}
+
+function writeSseEvent(res: Response, event: string, data: unknown) {
+  if (res.writableEnded || res.destroyed) return;
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '16mb' }));
+  app.use('/api', rateLimitApi);
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, hasApiKey: Boolean(GEMINI_API_KEY) });
   });
 
-  // 1. AI Chat + Multimodal Image Analysis + Real Google Search Grounding
+  // 1A. Ultra-Fast Streaming AI Chat (SSE) + Multimodal Image + Google Search + URL Context
+  app.post('/api/chat/stream', async (req, res) => {
+    let clientClosed = false;
+    const clientAbort = new AbortController();
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        clientAbort.abort();
+      }
+    });
+
+    try {
+      if (!GEMINI_API_KEY) {
+        res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+        return;
+      }
+
+      const {
+        message = '',
+        history = [],
+        contextSummary = '',
+        language = 'auto',
+        dialect = 'auto',
+        autoDetectLang = true,
+        forceSearch = false,
+        networkTier = 'fast',
+        image,
+      } = req.body as {
+        message?: string;
+        history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+        contextSummary?: string;
+        language?: LanguageId;
+        dialect?: ArabicDialectId;
+        autoDetectLang?: boolean;
+        forceSearch?: boolean;
+        networkTier?: NetworkTier;
+        image?: { data?: string; mimeType?: string } | null;
+      };
+
+      const trimmedMessage = typeof message === 'string' ? message.trim().slice(0, 8000) : '';
+      const hasValidImage = Boolean(
+        image &&
+          typeof image.data === 'string' &&
+          image.data.length > 0 &&
+          image.data.length < 12_000_000 &&
+          typeof image.mimeType === 'string' &&
+          /^image\/(png|jpeg|jpg|webp|gif)$/i.test(image.mimeType)
+      );
+
+      if (!trimmedMessage && !hasValidImage) {
+        res.status(400).json({ error: 'Message text or image is required.' });
+        return;
+      }
+
+      const hasUrls = /https?:\/\/[^\s]+/i.test(trimmedMessage);
+      const useSearch = Boolean(forceSearch) || hasUrls || shouldTriggerWebSearch(trimmedMessage);
+      const systemInstruction = buildSystemInstruction(
+        language,
+        dialect,
+        autoDetectLang,
+        useSearch,
+        hasValidImage,
+        typeof contextSummary === 'string' ? contextSummary.slice(0, 600) : '',
+        networkTier
+      );
+
+      const userParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [];
+      if (hasValidImage && image?.data && image.mimeType) {
+        userParts.push({
+          inlineData: {
+            mimeType: image.mimeType,
+            data: image.data,
+          },
+        });
+      }
+      userParts.push({
+        text: trimmedMessage || 'حلل هذه الصورة واشرح محتواها بوضوح.',
+      });
+
+      const safeHistory = Array.isArray(history)
+        ? history.slice(-12).map((item) => ({
+            role: item.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: String(item.text ?? '').slice(0, 1500) }],
+          }))
+        : [];
+
+      const contents = [...safeHistory, { role: 'user', parts: userParts }];
+
+      const tools = useSearch
+        ? hasUrls
+          ? [{ googleSearch: {} }, { urlContext: {} }]
+          : [{ googleSearch: {} }]
+        : undefined;
+
+      // Prepare SSE headers immediately so client doesn't wait
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const skipHydrogen = Date.now() < hydrogenCoolUntil;
+      const primaryModel =
+        networkTier === 'slow' || skipHydrogen ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+      const fallbackModel =
+        primaryModel === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+
+      const runStream = async (modelName: string, firstChunkTimeoutMs?: number) => {
+        const isGemini4 = modelName.startsWith('gemini-4');
+        const attemptAbort = new AbortController();
+        const forwardAbort = () => attemptAbort.abort();
+        clientAbort.signal.addEventListener('abort', forwardAbort, { once: true });
+
+        let receivedFirst = false;
+        let firstTimeoutId: ReturnType<typeof setTimeout> | null = null;
+        if (firstChunkTimeoutMs && firstChunkTimeoutMs > 0) {
+          firstTimeoutId = setTimeout(() => {
+            if (!receivedFirst) {
+              attemptAbort.abort(new Error('503 Upstream first-chunk timeout'));
+            }
+          }, firstChunkTimeoutMs);
+        }
+
+        try {
+          const stream = await ai.models.generateContentStream({
+            model: modelName,
+            contents,
+            config: {
+              abortSignal: attemptAbort.signal,
+              systemInstruction,
+              ...(isGemini4 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+              ...(tools ? { tools } : {}),
+            },
+          });
+
+          const stripper = createMetaTagStripper();
+          const collectedSources: SearchSource[] = [];
+          const seenUrls = new Set<string>();
+          let emittedAny = false;
+
+          for await (const chunk of stream) {
+            if (!receivedFirst) {
+              receivedFirst = true;
+              if (firstTimeoutId) {
+                clearTimeout(firstTimeoutId);
+                firstTimeoutId = null;
+              }
+            }
+            if (clientClosed) break;
+            const delta = chunk.text ?? '';
+            if (delta) {
+              const visible = stripper.push(delta);
+              if (visible) {
+                emittedAny = true;
+                writeSseEvent(res, 'chunk', { delta: visible });
+              }
+            }
+            const chunkSources = extractGroundingSources(
+              chunk.candidates?.[0]?.groundingMetadata?.groundingChunks
+            );
+            for (const s of chunkSources) {
+              if (!seenUrls.has(s.url)) {
+                seenUrls.add(s.url);
+                collectedSources.push(s);
+              }
+            }
+          }
+
+          if (!clientClosed) {
+            const finished = stripper.finish();
+            if (finished.remainder) {
+              emittedAny = true;
+              writeSseEvent(res, 'chunk', { delta: finished.remainder });
+            }
+            writeSseEvent(res, 'done', {
+              animation: finished.meta.animation,
+              emotion: finished.meta.emotion,
+              detectedLanguage: finished.meta.detectedLanguage,
+              detectedDialect: finished.meta.detectedDialect,
+              sources: collectedSources.slice(0, 8),
+              usedSearch: useSearch || collectedSources.length > 0,
+              modelUsed: modelName,
+              emittedAny,
+            });
+          }
+        } finally {
+          if (firstTimeoutId) clearTimeout(firstTimeoutId);
+          clientAbort.signal.removeEventListener('abort', forwardAbort);
+        }
+      };
+
+      try {
+        await runStream(primaryModel, primaryModel === 'gemini-4-hydrogen' ? 5000 : undefined);
+      } catch (primaryErr) {
+        if (clientClosed) return;
+        if (primaryModel === 'gemini-4-hydrogen') {
+          hydrogenCoolUntil = Date.now() + 90_000;
+        }
+        const isTimeoutAbort =
+          primaryErr instanceof Error &&
+          (primaryErr.name === 'AbortError' || /503|timeout/i.test(primaryErr.message));
+        if (!isRetryableUpstreamError(primaryErr) && !isTimeoutAbort) {
+          throw primaryErr;
+        }
+        await runStream(fallbackModel);
+      }
+
+      if (!clientClosed && !res.writableEnded) {
+        res.end();
+      }
+    } catch (error) {
+      safeLogError('Chat Stream API error:', error);
+      const formatted = formatGeminiError(error);
+      if (!res.headersSent) {
+        res.status(formatted.status).json({ error: formatted.message });
+      } else if (!res.writableEnded) {
+        writeSseEvent(res, 'error', { status: formatted.status, error: formatted.message });
+        res.end();
+      }
+    }
+  });
+
+  // 1B. Standard Non-Streaming Chat Endpoint (Preserved for compatibility + URL/Function Calling)
   app.post('/api/chat', async (req, res) => {
     try {
       if (!GEMINI_API_KEY) {
@@ -238,26 +677,31 @@ async function startServer() {
       const {
         message = '',
         history = [],
+        contextSummary = '',
         language = 'auto',
         dialect = 'auto',
         autoDetectLang = true,
         forceSearch = false,
+        networkTier = 'fast',
         image,
       } = req.body as {
         message?: string;
         history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+        contextSummary?: string;
         language?: LanguageId;
         dialect?: ArabicDialectId;
         autoDetectLang?: boolean;
         forceSearch?: boolean;
+        networkTier?: NetworkTier;
         image?: { data?: string; mimeType?: string } | null;
       };
 
-      const trimmedMessage = typeof message === 'string' ? message.trim() : '';
+      const trimmedMessage = typeof message === 'string' ? message.trim().slice(0, 8000) : '';
       const hasValidImage = Boolean(
         image &&
           typeof image.data === 'string' &&
           image.data.length > 0 &&
+          image.data.length < 12_000_000 &&
           typeof image.mimeType === 'string' &&
           /^image\/(png|jpeg|jpg|webp|gif)$/i.test(image.mimeType)
       );
@@ -267,13 +711,16 @@ async function startServer() {
         return;
       }
 
-      const useSearch = Boolean(forceSearch) || shouldTriggerWebSearch(trimmedMessage);
+      const hasUrls = /https?:\/\/[^\s]+/i.test(trimmedMessage);
+      const useSearch = Boolean(forceSearch) || hasUrls || shouldTriggerWebSearch(trimmedMessage);
       const systemInstruction = buildSystemInstruction(
         language,
         dialect,
         autoDetectLang,
         useSearch,
-        hasValidImage
+        hasValidImage,
+        typeof contextSummary === 'string' ? contextSummary.slice(0, 600) : '',
+        networkTier
       );
 
       const userParts: Array<
@@ -292,59 +739,85 @@ async function startServer() {
       });
 
       const contents = [
-        ...history.slice(-14).map((item) => ({
+        ...(Array.isArray(history) ? history.slice(-12) : []).map((item) => ({
           role: item.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: item.text }],
+          parts: [{ text: String(item.text ?? '').slice(0, 1500) }],
         })),
         { role: 'user', parts: userParts },
       ];
 
+      const tools = useSearch
+        ? hasUrls
+          ? [{ googleSearch: {} }, { urlContext: {} }, { functionDeclarations: [fetchPublicPageTool] }]
+          : [{ googleSearch: {} }]
+        : undefined;
+      const toolConfig =
+        useSearch && hasUrls ? { includeServerSideToolInvocations: true } : undefined;
+
       let response;
       try {
         response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: networkTier === 'slow' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen',
           contents,
           config: {
             systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            ...(networkTier !== 'slow' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            ...(tools ? { tools } : {}),
+            ...(toolConfig ? { toolConfig } : {}),
           },
         });
+
+        // Handle optional fetchPublicPage function call safely
+        const pageCall = response.functionCalls?.find((c) => c.name === 'fetchPublicPage');
+        if (pageCall && response.candidates?.[0]?.content) {
+          const targetUrl = String((pageCall.args as { url?: string })?.url ?? '');
+          const fetched = await fetchPublicPageSummary(targetUrl);
+          response = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: [
+              ...contents,
+              response.candidates[0].content,
+              {
+                role: 'user',
+                parts: [
+                  {
+                    functionResponse: {
+                      id: pageCall.id,
+                      name: pageCall.name,
+                      response: fetched,
+                    },
+                  },
+                ],
+              },
+            ],
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              ...(tools ? { tools } : {}),
+              ...(toolConfig ? { toolConfig } : {}),
+            },
+          });
+        }
       } catch (primaryErr) {
         if (!isRetryableUpstreamError(primaryErr)) {
           throw primaryErr;
         }
-        await new Promise((r) => setTimeout(r, 450));
-        try {
-          response = await ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents,
-            config: {
-              systemInstruction,
-              ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-            },
-          });
-        } catch (fallbackErr) {
-          throw fallbackErr;
-        }
+        await new Promise((r) => setTimeout(r, 400));
+        response = await ai.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents,
+          config: {
+            systemInstruction,
+            ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+          },
+        });
       }
 
       const rawText = response.text ?? '';
       const parsed = extractMetaAndCleanReply(rawText);
-
-      // Extract authentic Google Search Grounding URLs
-      const chunks =
-        response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-      const seenUrls = new Set<string>();
-      const sources: SearchSource[] = [];
-      for (const chunk of chunks) {
-        const uri = chunk.web?.uri;
-        const title = chunk.web?.title || uri;
-        if (uri && /^https?:\/\//i.test(uri) && !seenUrls.has(uri)) {
-          seenUrls.add(uri);
-          sources.push({ title: title ?? uri, url: uri });
-        }
-      }
+      const sources = extractGroundingSources(
+        response.candidates?.[0]?.groundingMetadata?.groundingChunks
+      );
 
       res.json({
         reply: parsed.reply,
@@ -352,17 +825,145 @@ async function startServer() {
         emotion: parsed.emotion,
         detectedLanguage: parsed.detectedLanguage,
         detectedDialect: parsed.detectedDialect,
-        sources: sources.slice(0, 8),
+        sources,
         usedSearch: useSearch || sources.length > 0,
       });
     } catch (error) {
-      console.error('Chat API error:', error);
+      safeLogError('Chat API error:', error);
       const formatted = formatGeminiError(error);
       res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
-  // 2. Real Multi-Voice Gemini 3.8 Text-to-Speech
+  // 2A. Ultra-Low-Latency Streaming Text-to-Speech (24kHz Raw PCM Chunks via SSE)
+  app.post('/api/tts/stream', async (req, res) => {
+    let clientClosed = false;
+    const clientAbort = new AbortController();
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        clientAbort.abort();
+      }
+    });
+
+    try {
+      if (!GEMINI_API_KEY) {
+        res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+        return;
+      }
+
+      const {
+        text,
+        voiceId = 'young_man',
+        emotion = 'neutral',
+      } = req.body as {
+        text?: string;
+        voiceId?: VoiceId;
+        emotion?: EmotionState;
+      };
+
+      if (!text || typeof text !== 'string' || !text.trim()) {
+        res.status(400).json({ error: 'Text is required for speech generation.' });
+        return;
+      }
+
+      const preset = getVoicePreset(voiceId);
+      const cleanText = text.replace(/\[ROBO_META:[\s\S]*?\]/g, '').trim().slice(0, 900);
+      const emotionStyle =
+        emotion === 'laughing' || emotion === 'happy'
+          ? ' Joyful, warm, smiling tone.'
+          : emotion === 'sad'
+            ? ' Gentle, soft, empathetic tone.'
+            : emotion === 'surprised'
+              ? ' Excited, amazed tone.'
+              : '';
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const runTtsStream = async (modelName: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts') => {
+        const stream = await ttsAi.models.generateContentStream({
+          model: modelName,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: cleanText,
+                  speechMetadata: {
+                    style: `${preset.stylePrompt}${emotionStyle}`,
+                  },
+                },
+              ],
+            },
+          ],
+          config: {
+            abortSignal: clientAbort.signal,
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: preset.geminiVoiceName,
+                },
+              },
+            },
+          },
+        });
+
+        let chunkCount = 0;
+        for await (const chunk of stream) {
+          if (clientClosed) break;
+          const pcmBase64 = chunk.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+          if (pcmBase64) {
+            chunkCount += 1;
+            writeSseEvent(res, 'audio', { pcmBase64 });
+          }
+        }
+        return chunkCount;
+      };
+
+      const alternateModel: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts' =
+        preset.ttsModel === 'gemini-3.8-flash-lite-tts'
+          ? 'gemini-3.8-flash-tts'
+          : 'gemini-3.8-flash-lite-tts';
+
+      let emitted = 0;
+      try {
+        emitted = await runTtsStream(preset.ttsModel);
+      } catch (primaryErr) {
+        if (clientClosed) return;
+        if (!isRetryableUpstreamError(primaryErr)) {
+          throw primaryErr;
+        }
+        await new Promise((r) => setTimeout(r, 250));
+        emitted = await runTtsStream(alternateModel);
+      }
+
+      if (!clientClosed && !res.writableEnded) {
+        if (emitted === 0) {
+          writeSseEvent(res, 'error', { status: 502, error: 'TTS model returned no audio chunks.' });
+        } else {
+          writeSseEvent(res, 'done', { chunks: emitted, sampleRate: 24000 });
+        }
+        res.end();
+      }
+    } catch (error) {
+      safeLogError('TTS Stream API error:', error);
+      const formatted = formatGeminiError(error);
+      if (!res.headersSent) {
+        res.status(formatted.status).json({ error: formatted.message });
+      } else if (!res.writableEnded) {
+        writeSseEvent(res, 'error', { status: formatted.status, error: formatted.message });
+        res.end();
+      }
+    }
+  });
+
+  // 2B. Unary WAV Gemini 3.8 Text-to-Speech (Preserved with smart model fallback)
   app.post('/api/tts', async (req, res) => {
     try {
       if (!GEMINI_API_KEY) {
@@ -396,32 +997,49 @@ async function startServer() {
               ? ' Excited, amazed tone.'
               : '';
 
-      const response = await ttsAi.models.generateContent({
-        model: preset.ttsModel,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: cleanText,
-                speechMetadata: {
-                  style: `${preset.stylePrompt}${emotionStyle}`,
+      const callTts = (modelName: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts') =>
+        ttsAi.models.generateContent({
+          model: modelName,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: cleanText,
+                  speechMetadata: {
+                    style: `${preset.stylePrompt}${emotionStyle}`,
+                  },
                 },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: preset.geminiVoiceName,
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: preset.geminiVoiceName,
+                },
               },
             },
           },
-        },
-      });
+        });
+
+      const alternateModel: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts' =
+        preset.ttsModel === 'gemini-3.8-flash-lite-tts'
+          ? 'gemini-3.8-flash-tts'
+          : 'gemini-3.8-flash-lite-tts';
+
+      let response;
+      try {
+        response = await callTts(preset.ttsModel);
+      } catch (primaryErr) {
+        if (!isRetryableUpstreamError(primaryErr)) {
+          throw primaryErr;
+        }
+        await new Promise((r) => setTimeout(r, 250));
+        response = await callTts(alternateModel);
+      }
 
       const base64Audio =
         response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
@@ -437,13 +1055,13 @@ async function startServer() {
         voiceName: preset.geminiVoiceName,
       });
     } catch (error) {
-      console.error('TTS API error:', error);
+      safeLogError('TTS API error:', error);
       const formatted = formatGeminiError(error);
       res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
-  // 3. Speech-to-Text Transcription (Multilingual & Arabic Dialects)
+  // 3. Speech-to-Text Transcription (Multilingual & Arabic Dialects via v1beta)
   app.post('/api/transcribe', async (req, res) => {
     try {
       if (!GEMINI_API_KEY) {
@@ -457,8 +1075,18 @@ async function startServer() {
         languageHint?: string;
       };
 
-      if (!audioBase64 || typeof audioBase64 !== 'string') {
-        res.status(400).json({ error: 'audioBase64 is required.' });
+      if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length > 16_000_000) {
+        res.status(400).json({ error: 'Valid audioBase64 payload is required.' });
+        return;
+      }
+
+      const safeMimeType =
+        typeof mimeType === 'string' && mimeType.trim()
+          ? mimeType.split(';')[0].trim().toLowerCase()
+          : 'audio/webm';
+
+      if (!/^audio\/[a-z0-9.+-]+$/i.test(safeMimeType)) {
+        res.status(400).json({ error: 'Valid audio mimeType is required.' });
         return;
       }
 
@@ -467,19 +1095,33 @@ async function startServer() {
           ? `Transcribe this spoken audio accurately in its original language/dialect (hint: ${languageHint}). Return ONLY the spoken transcript text without extra commentary.`
           : 'Transcribe this spoken audio accurately in its exact spoken language and dialect (including Arabic dialects such as Yemeni, Saudi, Egyptian, Gulf, Levantine, Iraqi, Moroccan, or English/other languages). Return ONLY the transcript text.';
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data: audioBase64 } },
-            { text: prompt },
-          ],
-        },
-      });
+      const contents = {
+        parts: [
+          { inlineData: { mimeType: safeMimeType, data: audioBase64 } },
+          { text: prompt },
+        ],
+      };
+
+      let response;
+      try {
+        response = await transcribeAi.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents,
+        });
+      } catch (primaryErr) {
+        if (!isRetryableUpstreamError(primaryErr)) {
+          throw primaryErr;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+        response = await ai.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents,
+        });
+      }
 
       res.json({ transcript: (response.text ?? '').trim() });
     } catch (error) {
-      console.error('Transcribe API error:', error);
+      safeLogError('Transcribe API error:', error);
       const formatted = formatGeminiError(error);
       res.status(formatted.status).json({ error: formatted.message });
     }
@@ -487,7 +1129,7 @@ async function startServer() {
 
   const server = http.createServer(app);
 
-  // 4. Real-Time Gemini Live API WebSocket Bridge (/api/live)
+  // 4. Real-Time Bidirectional Gemini 4 Live API WebSocket Bridge (/api/live)
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (request, socket, head) => {
     const pathname = new URL(request.url ?? '/', `http://${request.headers.host}`).pathname;
@@ -510,11 +1152,22 @@ async function startServer() {
     const dialect = (reqUrl.searchParams.get('dialect') || 'auto') as ArabicDialectId;
     const language = (reqUrl.searchParams.get('language') || 'auto') as LanguageId;
     const preset = getVoicePreset(voiceId);
-    const dialectInfo = ARABIC_DIALECTS.find((d) => d.id === dialect) ?? ARABIC_DIALECTS[0];
+
+    const buildLiveSystemInstruction = (lang: LanguageId, dial: ArabicDialectId) => {
+      const dInfo = ARABIC_DIALECTS.find((d) => d.id === dial) ?? ARABIC_DIALECTS[0];
+      return [
+        'You are the intelligent 3D AI Companion in Robo Baby AI — natural, warm, sharp, and expressive.',
+        `Language preference: ${lang}. Arabic Dialect preference: ${dInfo.promptHint}`,
+        'Speak naturally with realistic human warmth and concise clarity. Switch languages seamlessly whenever the user switches.',
+        'Use Google Search when asked about current events, news, weather, prices, or live facts.',
+        'Call triggerRobotAnimation when the user asks you to move, dance, wave, sit, stand, sleep, laugh, or when expressing clear emotion.',
+      ].join('\n');
+    };
 
     const triggerAnimationTool: FunctionDeclaration = {
       name: 'triggerRobotAnimation',
-      description: 'Trigger a 3D movement or facial expression on the AI Anime Boy Companion.',
+      description: 'Trigger a 3D movement or facial expression on the companion character.',
+      behavior: Behavior.NON_BLOCKING,
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -533,6 +1186,12 @@ async function startServer() {
       },
     };
 
+    const pingInterval = setInterval(() => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.ping();
+      }
+    }, 25_000);
+
     let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
     try {
       session = await liveAi.live.connect({
@@ -541,17 +1200,17 @@ async function startServer() {
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           speechConfig: {
             voiceConfig: {
               prebuiltVoiceConfig: { voiceName: preset.geminiVoiceName },
             },
           },
-          tools: [{ functionDeclarations: [triggerAnimationTool] }],
-          systemInstruction: [
-            'You are the intelligent 3D AI Anime Boy Companion in Robo Baby AI — natural, warm, sharp, and expressive.',
-            `Language preference: ${language}. Arabic Dialect preference: ${dialectInfo.promptHint}`,
-            'Speak naturally with realistic human warmth and concise clarity. Call triggerRobotAnimation when the user asks you to move, dance, wave, sit, stand, sleep, laugh, search, or express an emotion.',
-          ].join('\n'),
+          tools: [
+            { googleSearch: {} },
+            { functionDeclarations: [triggerAnimationTool] },
+          ],
+          systemInstruction: buildLiveSystemInstruction(language, dialect),
         },
         callbacks: {
           onmessage: (message: LiveServerMessage) => {
@@ -572,11 +1231,20 @@ async function startServer() {
                 clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
               }
             }
+            if (content?.interactionStatus === InteractionStatus.IN_PROGRESS) {
+              clientWs.send(JSON.stringify({ interactionStatus: 'in_progress' }));
+            } else if (content?.interactionStatus === InteractionStatus.IDLE) {
+              clientWs.send(JSON.stringify({ interactionStatus: 'idle' }));
+            }
             if (content?.interrupted) {
               clientWs.send(JSON.stringify({ interrupted: true }));
             }
             if (content?.turnComplete) {
               clientWs.send(JSON.stringify({ turnComplete: true }));
+            }
+            const sources = extractGroundingSources(content?.groundingMetadata?.groundingChunks);
+            if (sources.length > 0) {
+              clientWs.send(JSON.stringify({ sources }));
             }
             for (const call of message.toolCall?.functionCalls ?? []) {
               if (call.name === 'triggerRobotAnimation') {
@@ -604,9 +1272,11 @@ async function startServer() {
           },
           onerror: (err) => {
             if (clientWs.readyState === WebSocket.OPEN) {
+              const formatted = formatGeminiError(err);
               clientWs.send(
                 JSON.stringify({
-                  error: err instanceof Error ? err.message : 'Live session error',
+                  error: formatted.message,
+                  code: formatted.status,
                 })
               );
             }
@@ -618,15 +1288,18 @@ async function startServer() {
         clientWs.send(JSON.stringify({ ready: true }));
       }
     } catch (err) {
-      console.error('Live API connection error:', err);
+      safeLogError('Live API connection error:', err);
+      const formatted = formatGeminiError(err);
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(
           JSON.stringify({
-            error: err instanceof Error ? err.message : 'Failed to connect Live API.',
+            error: formatted.message,
+            code: formatted.status,
           })
         );
         clientWs.close();
       }
+      clearInterval(pingInterval);
       return;
     }
 
@@ -635,6 +1308,7 @@ async function startServer() {
         const msg = JSON.parse(raw.toString()) as {
           audio?: string;
           text?: string;
+          updateContext?: { language?: LanguageId; dialect?: ArabicDialectId };
         };
         if (msg.audio && session) {
           session.sendRealtimeInput({
@@ -642,13 +1316,21 @@ async function startServer() {
           });
         } else if (msg.text && session) {
           session.sendRealtimeInput({ text: msg.text });
+        } else if (msg.updateContext && session) {
+          session.sendContextUpdate({
+            systemInstruction: buildLiveSystemInstruction(
+              msg.updateContext.language ?? language,
+              msg.updateContext.dialect ?? dialect
+            ),
+          });
         }
       } catch (e) {
-        console.error('Invalid Live WS message:', e);
+        safeLogError('Invalid Live WS message:', e);
       }
     });
 
     clientWs.on('close', () => {
+      clearInterval(pingInterval);
       try {
         session?.close();
       } catch {

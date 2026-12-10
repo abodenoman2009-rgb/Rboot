@@ -6,6 +6,7 @@ import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLigh
 import type {
   AnimationState,
   EmotionState,
+  NetworkTier,
   RobotAppearance,
   RobotStateMode,
 } from '../shared/types';
@@ -19,6 +20,7 @@ interface RobotStageProps {
   robotMode: RobotStateMode;
   appearance: RobotAppearance;
   ecoMode: boolean;
+  networkTier?: NetworkTier;
   moveTarget: { x: number; z: number } | null;
   analyserNode: AnalyserNode | null;
   isSpeaking: boolean;
@@ -151,6 +153,7 @@ export const RobotStage: React.FC<RobotStageProps> = ({
   robotMode,
   appearance,
   ecoMode,
+  networkTier = 'fast',
   moveTarget,
   analyserNode,
   isSpeaking,
@@ -166,6 +169,7 @@ export const RobotStage: React.FC<RobotStageProps> = ({
     robotMode,
     appearance,
     ecoMode,
+    networkTier,
     moveTarget,
     analyserNode,
     isSpeaking,
@@ -176,6 +180,7 @@ export const RobotStage: React.FC<RobotStageProps> = ({
     robotMode,
     appearance,
     ecoMode,
+    networkTier,
     moveTarget,
     analyserNode,
     isSpeaking,
@@ -195,19 +200,24 @@ export const RobotStage: React.FC<RobotStageProps> = ({
     }
   }, [appearance]);
 
-  // Sync pixel ratio & particles when Eco Mode toggles
+  // Sync pixel ratio & particles when Eco Mode or Network Tier toggles
   useEffect(() => {
     const renderer = rendererRef.current;
     if (renderer) {
       const isSw = detectSoftwareWebGL();
-      renderer.setPixelRatio(
-        isSw || ecoMode ? 1 : Math.min(window.devicePixelRatio, 2)
-      );
+      const dpr = window.devicePixelRatio || 1;
+      const targetRatio =
+        isSw || ecoMode || networkTier === 'slow'
+          ? 1
+          : networkTier === 'medium'
+            ? Math.min(dpr, 1.5)
+            : Math.min(dpr, 2);
+      renderer.setPixelRatio(targetRatio);
     }
     if (particlesRef.current) {
-      particlesRef.current.visible = !ecoMode;
+      particlesRef.current.visible = !ecoMode && networkTier !== 'slow';
     }
-  }, [ecoMode]);
+  }, [ecoMode, networkTier]);
 
   // Smooth crossfade whenever animation state changes
   useEffect(() => {
@@ -248,10 +258,13 @@ export const RobotStage: React.FC<RobotStageProps> = ({
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
     renderer.setSize(width, height);
+    const dpr = window.devicePixelRatio || 1;
     renderer.setPixelRatio(
-      isSoftwareGl || propsRef.current.ecoMode
+      isSoftwareGl || propsRef.current.ecoMode || propsRef.current.networkTier === 'slow'
         ? 1
-        : Math.min(window.devicePixelRatio, 2)
+        : propsRef.current.networkTier === 'medium'
+          ? Math.min(dpr, 1.5)
+          : Math.min(dpr, 2)
     );
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -552,7 +565,7 @@ export const RobotStage: React.FC<RobotStageProps> = ({
     );
     const motes = new THREE.InstancedMesh(moteGeo, moteMat, particleCount);
     motes.frustumCulled = false;
-    motes.visible = !propsRef.current.ecoMode;
+    motes.visible = !propsRef.current.ecoMode && propsRef.current.networkTier !== 'slow';
     const moteSeeds = Array.from({ length: particleCount }, (_, i) => ({
       angle: (i / particleCount) * Math.PI * 2,
       radius: 1.3 + (i % 5) * 0.45,
@@ -582,12 +595,13 @@ export const RobotStage: React.FC<RobotStageProps> = ({
     contactShadow.position.y = 0.01;
     scene.add(contactShadow);
 
-    // Animation Mixer & 17 Skeletal Clips
+    // Animation Mixer & 17 Skeletal Clips (optimized for mobile CPU)
     const clips = createRobotAnimationClips();
     const mixer = new THREE.AnimationMixer(rig.root);
     mixerRef.current = mixer;
     const actions = {} as Record<AnimationState, THREE.AnimationAction>;
     for (const [key, clip] of Object.entries(clips) as [AnimationState, THREE.AnimationClip][]) {
+      clip.optimize();
       const action = mixer.clipAction(clip);
       action.loop = THREE.LoopRepeat;
       actions[key] = action;
@@ -668,8 +682,10 @@ export const RobotStage: React.FC<RobotStageProps> = ({
       }
     };
 
+    let isTabHidden = typeof document !== 'undefined' && document.hidden;
+
     const tick = () => {
-      if (disposed) return;
+      if (disposed || isTabHidden) return;
       const now = performance.now();
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
@@ -681,6 +697,7 @@ export const RobotStage: React.FC<RobotStageProps> = ({
         emotion: currEmotion,
         robotMode: currMode,
         ecoMode: currEco,
+        networkTier: currTier,
         moveTarget: currTarget,
         analyserNode: currAnalyser,
         isSpeaking: currSpeaking,
@@ -757,6 +774,9 @@ export const RobotStage: React.FC<RobotStageProps> = ({
       } else if (currMode === 'error') {
         ringMat.color.set('#f43f5e');
         ringMat.opacity = 0.58 + Math.sin(elapsedTotal * 6) * 0.14;
+      } else if (currMode === 'offline') {
+        ringMat.color.set('#94a3b8');
+        ringMat.opacity = 0.3 + Math.sin(elapsedTotal * 2.4) * 0.08;
       } else if (currMode === 'talking') {
         ringMat.color.set('#1688f7');
         ringMat.opacity = 0.38 + lipOpen * 0.3;
@@ -764,8 +784,8 @@ export const RobotStage: React.FC<RobotStageProps> = ({
         ringMat.opacity = 0.0;
       }
 
-      // Animate floating ambient motes when not in Eco Mode
-      if (!currEco) {
+      // Animate floating ambient motes when not in Eco Mode or Slow Network
+      if (!currEco && currTier !== 'slow') {
         for (let i = 0; i < particleCount; i++) {
           const s = moteSeeds[i];
           const angle = s.angle + elapsedTotal * s.speed * 0.35;
@@ -785,21 +805,37 @@ export const RobotStage: React.FC<RobotStageProps> = ({
 
       if (isSoftwareGl) {
         afterDraw(tick);
-      } else if (currEco) {
+      } else if (currEco || currTier === 'slow') {
         frameId = window.setTimeout(() => {
-          if (!disposed) requestAnimationFrame(tick);
+          if (!disposed && !isTabHidden) requestAnimationFrame(tick);
         }, 33);
       } else {
         frameId = requestAnimationFrame(tick);
       }
     };
 
-    tick();
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        isTabHidden = true;
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+      } else {
+        isTabHidden = false;
+        lastTime = performance.now();
+        tick();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    if (!isTabHidden) {
+      tick();
+    }
 
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('pointermove', handlePointerMove);
       resizeObserver.disconnect();
